@@ -230,6 +230,8 @@ namespace winrt::NativeScript::Mason::implementation
         void RequestRebuild();
         void FlushRebuild();
         void InvalidateText();
+        bool CanRepaintInPlace() const;
+        void RepaintInPlace(bool resetMeasureCache, bool alsoInvalidateArrange);
         void ApplyFontFamily();
 
         // TextBlock layouts cost far more than the lookups, and Taffy asks one leaf for several widths

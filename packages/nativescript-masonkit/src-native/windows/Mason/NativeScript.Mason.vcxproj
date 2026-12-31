@@ -164,6 +164,7 @@
     <ClInclude Include="Viewport.h" />
     <ClInclude Include="InlineAutomationPeer.h" />
     <ClInclude Include="InlineStop.h" />
+    <ClInclude Include="BatchExecutor.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="pch.cpp">
@@ -200,6 +201,7 @@
     <ClCompile Include="Viewport.cpp" />
     <ClCompile Include="InlineAutomationPeer.cpp" />
     <ClCompile Include="InlineStop.cpp" />
+    <ClCompile Include="BatchExecutor.cpp" />
     <ClCompile Include="exports.cpp" />
     <!-- cppwinrt generates module.g.cpp (DllGetActivationFactory / DllCanUnloadNow) under
          "Generated Files\"; a hand-authored project must compile it explicitly. NotUsing: it is
@@ -236,6 +238,7 @@
     <Midl Include="ElementAutomationPeer.idl" />
     <Midl Include="InlineAutomationPeer.idl" />
     <Midl Include="InlineStop.idl" />
+    <Midl Include="BatchExecutor.idl" />
   </ItemGroup>
 
   <ItemGroup>
