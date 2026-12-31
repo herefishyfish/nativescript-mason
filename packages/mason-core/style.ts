@@ -1,3 +1,4 @@
+import { IS_ANDROID, IS_APPLE, IS_HARMONYOS, IS_LINUX, IS_WINDOWS } from './platform';
 import { cssUnits } from './units';
 import { displayDensity, masonLayout } from './display-density';
 import { isMasonView_, style_ } from './symbols';
@@ -49,7 +50,7 @@ function syncAppFolder() {
 // The Windows shell lays out in XAML DIPs, so its style buffer holds DIPs. Core's Windows density
 // is 1 until the window has a XamlRoot, so converting stored early styles unscaled and later ones scaled.
 const layout =
-  __WINDOWS__ || __LINUX__ || __HARMONYOS__
+  IS_WINDOWS || IS_LINUX || IS_HARMONYOS
     ? { getDisplayDensity: () => 1, toDevicePixels: (value: number) => value, toDeviceIndependentPixels: (value: number) => value, round: (value: number) => Math.round(value) }
     : { ...masonLayout, round: (value: number) => Math.round(value) };
 
@@ -957,11 +958,12 @@ function parseLengthPercentage(type: number, value: number, view?: DataView, cal
   }
 }
 
-const enum DisplayMode {
-  None = 0,
-  Inline = 1,
-  Box = 2,
-}
+const DisplayMode = {
+  None: 0,
+  Inline: 1,
+  Box: 2,
+} as const;
+type DisplayMode = (typeof DisplayMode)[keyof typeof DisplayMode];
 
 // The 128-bit dirty mask as four signed 32-bit words, low to high (the
 // syncStyleParts argument order). Plain numbers: BigInt ops allocate.
@@ -1158,7 +1160,7 @@ const setFloat32 = (view: DataView, offset: number, value: number) => {
 // Core's Windows currentApp() is the package folder; the app's files are in its app\ folder.
 export function windowsAppFile(url: string): string {
   if (!url.startsWith('~/')) return url;
-  if (__LINUX__ || __HARMONYOS__) return appFolder() + '/' + url.slice(2);
+  if (IS_LINUX || IS_HARMONYOS) return appFolder() + '/' + url.slice(2);
   return appFolder() + '\\' + url.slice(2).replace(/\//g, '\\');
 }
 
@@ -1402,8 +1404,8 @@ function radiusCorners<T>(t: T[]): T[] | null {
 }
 
 function deviceScale(): number {
-  if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) return 1;
-  if (__ANDROID__) return displayDensity();
+  if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) return 1;
+  if (IS_ANDROID) return displayDensity();
   return getMasonHost().getScreenScale();
 }
 
@@ -1623,7 +1625,7 @@ export function flushStyleSyncs() {
     }
   }
   // Windows and Linux regroup inline children by the styles just synced.
-  if ((__WINDOWS__ || __LINUX__ || __HARMONYOS__) && (contentQueued || styles.length)) {
+  if ((IS_WINDOWS || IS_LINUX || IS_HARMONYOS) && (contentQueued || styles.length)) {
     contentQueued = false;
     masonEngine().FlushContent();
   }
@@ -1682,7 +1684,7 @@ let androidMason: any;
 
 /** The view's own style slot index (taking one if it shares a default), or -1. */
 function styleSlot(nativeView: any): number {
-  if (__ANDROID__) {
+  if (IS_ANDROID) {
     if (styleSlots === undefined) {
       androidMason = org.nativescript.mason.masonkit.Mason.getShared();
       styleSlots = typeof androidMason.prepareStyleSlot === 'function';
@@ -1699,7 +1701,7 @@ function styleSlot(nativeView: any): number {
 function styleChunk(chunk: number): ArrayBuffer | undefined {
   let buffer = styleChunks[chunk];
   if (buffer === undefined) {
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       const data = androidMason.styleChunk(chunk);
       if (!data) return undefined;
       buffer = (<any>ArrayBuffer).from(data);
@@ -2023,7 +2025,7 @@ export class Style {
   // the node's own copy: one native fetch instead of a shared read plus a copy.
   private loadBuffer() {
     this._bufferRequested = true;
-    if (__ANDROID__ || __APPLE__) {
+    if (IS_ANDROID || IS_APPLE) {
       const slot = styleSlot(this.nativeView);
       const chunk = slot >= 0 ? styleChunk((slot / STYLE_SLOTS_PER_CHUNK) | 0) : undefined;
       if (chunk) {
@@ -2031,9 +2033,9 @@ export class Style {
         return;
       }
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       this.setBuffer((<any>ArrayBuffer).from(androidWritableStyleBuffer(this.nativeView)));
-    } else if (__APPLE__) {
+    } else if (IS_APPLE) {
       const nativeView = this.nativeView;
       let data: NSMutableData | null = null;
       if (appleHasWritableStyleValues(nativeView)) {
@@ -2045,7 +2047,7 @@ export class Style {
         data = style.values;
       }
       this.setBuffer(interop.bufferFromData(data));
-    } else if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    } else if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       // Live IBuffer over the engine's arena style memory; the @nativescript/windows runtime
       // projects it as a writable ArrayBuffer, so the same StyleKeys-offset writes used on
       // iOS/Android land straight in the node's style.
@@ -2093,7 +2095,7 @@ export class Style {
     ret._pseudo = mask;
     ret.view_ = view;
 
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       let node = (nativeView as org.nativescript.mason.masonkit.Element)?.getNode?.();
       if (!node) {
         // if a non mason view is passed
@@ -2108,7 +2110,7 @@ export class Style {
       ret.i8View = new Int8Array(buffer);
       ret.u8View = new Uint8Array(buffer);
       ret.clearPseudoSetMask();
-    } else if (__APPLE__) {
+    } else if (IS_APPLE) {
       let node: MasonNode = nativeView?.node as never;
       if (!node) {
         node = NSCMason.shared.nodeForView(nativeView, false) as never;
@@ -2282,16 +2284,16 @@ export class Style {
   /** A value mason-core parses into the style buffer on every platform, including pseudo-class buffers. */
   private applyStyleWrite(name: string, property: StyleWriteProperty, value: string | number) {
     const css = typeof value === 'number' ? `${value}px` : this.coerceCssStringValue(value);
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       this.applyWindowsStyle(name, property, css);
       return;
     }
     if (!this.nativeView) return;
     if (this._pseudo) {
       if (this.nativeNode.applyPseudoStyle(this._pseudo, property, css)) this.markPseudoSet(STYLE_WRITE_STATES[property]);
-    } else if (__ANDROID__) {
+    } else if (IS_ANDROID) {
       nodeHelper().applyStyle(this.nativeView, property, css);
-    } else if (__APPLE__) {
+    } else if (IS_APPLE) {
       this.appleStyle.applyCss(property, css);
     }
   }
@@ -2301,7 +2303,7 @@ export class Style {
       return;
     }
 
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       if (this._pseudo) {
         this.nativeNode.setPseudoString(this._pseudo, name, value);
       } else {
@@ -2309,7 +2311,7 @@ export class Style {
       }
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       if (this._pseudo) {
         (this.nativeNode as MasonNode).setPseudoString(this._pseudo, name, value);
       } else {
@@ -2317,7 +2319,7 @@ export class Style {
       }
     }
 
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       // Android and iOS parse these natively; Windows parses them here into the style buffer.
       if (!this._pseudo) this._windowsCss.set(name, value);
       this.applyWindowsCssString(name, value);
@@ -2425,12 +2427,12 @@ export class Style {
   }
 
   setBorderColor(value: string) {
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       this.applyWindowsStyle('border-color', StyleWriteProperty.BorderColor, String(value ?? ''));
       return;
     }
     // Android and iOS write the buffer from JS here, which skips a bridge call.
-    if (!(__ANDROID__ || __APPLE__) || !this.style_view) return;
+    if (!(IS_ANDROID || IS_APPLE) || !this.style_view) return;
     const c = parseSidesColorShorthand(String(value ?? ''));
     this.writeBorderSide('top', null, null, c.t);
     this.writeBorderSide('right', null, null, c.r);
@@ -2502,7 +2504,7 @@ export class Style {
   }
 
   private _sendSync() {
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       //@ts-ignore
       const view = this.view?.android ?? (this.view._view as never as org.nativescript.mason.masonkit.Element);
       if (this.view[isMasonView_]) {
@@ -2511,12 +2513,12 @@ export class Style {
       } else {
         org.nativescript.mason.masonkit.Mason.getShared().syncStyleParts(view, this._d0, this._d1, this._d2, this._d3);
       }
-    } else if (__APPLE__) {
+    } else if (IS_APPLE) {
       //@ts-ignore
       const view = this.view?.ios ?? (this.view._view as never as MasonText);
       // @ts-ignore
       view.mason_syncStyleParts(this._d0, this._d1, this._d2, this._d3);
-    } else if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    } else if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       const all = !this._hasDirty;
       const d0 = all ? -1 : this._d0;
       const d1 = all ? -1 : this._d1;
@@ -4317,13 +4319,12 @@ export class Style {
 
   set gap(value: string) {
     if (typeof value === 'string') {
-      const [row, column = row] = value.split(/\s+/).filter((item) => item.length !== 0);
+      const [row, column = row] = splitTopLevelSpaces(value);
       if (row === undefined) {
         return;
       }
-      const parse = (text: string) => (text === 'normal' ? text : parseLength(text)) as Length;
-      this.rowGap = parse(row);
-      this.columnGap = parse(column);
+      this.rowGap = row as Length;
+      this.columnGap = column as Length;
     }
   }
 
@@ -4373,6 +4374,8 @@ export class Style {
       case 'object':
         if (value.unit === '%') {
           write(1, value.value);
+        } else if (value.unit === 'dppx') {
+          write(0, value.value);
         } else if (value.unit === 'dip' || value.unit === 'px') {
           write(0, layout.toDevicePixels(value.value));
         }
@@ -4801,15 +4804,15 @@ export class Style {
       return '';
     }
 
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getGridAutoRows(this.nativeView);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.gridAutoRows;
     }
 
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? ((this.nativeView as any)?.Style?.GridAutoRowsCss ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? ((this.nativeView as any)?.Style?.GridAutoRowsCss ?? '') : '';
   }
 
   set gridAutoRows(value: string) {
@@ -4819,15 +4822,15 @@ export class Style {
     // A bare number can't marshal over JNI into the native String setter.
     value = value == null ? '' : String(value);
     value = resolveGridTrackUnits(value, this.emBasisFor(value));
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       nodeHelper().setGridAutoRows(this.nativeView, value);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       this.appleStyle.gridAutoRows = value;
     }
 
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       windowsSetGrid(this.nativeView, 'gridAutoRows', value);
     }
   }
@@ -4836,15 +4839,15 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getGridAutoColumns(this.nativeView);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.gridAutoColumns;
     }
 
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? ((this.nativeView as any)?.Style?.GridAutoColumnsCss ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? ((this.nativeView as any)?.Style?.GridAutoColumnsCss ?? '') : '';
   }
 
   set gridAutoColumns(value: string) {
@@ -4854,15 +4857,15 @@ export class Style {
     // See gridAutoRows above.
     value = value == null ? '' : String(value);
     value = resolveGridTrackUnits(value, this.emBasisFor(value));
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       nodeHelper().setGridAutoColumns(this.nativeView, value);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       this.appleStyle.gridAutoColumns = value;
     }
 
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       windowsSetGrid(this.nativeView, 'gridAutoColumns', value);
     }
   }
@@ -4966,15 +4969,15 @@ export class Style {
     }
     // See gridAutoRows above.
     value = value == null ? '' : String(value);
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       nodeHelper().setGridColumn(this.nativeView, value);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       this.appleStyle.gridColumn = value;
     }
 
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       windowsSetGrid(this.nativeView, 'gridColumn', value);
     }
   }
@@ -4983,30 +4986,30 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getGridColumn(this.nativeView);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.gridColumn;
     }
 
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? ((this.nativeView as any)?.Style?.GridColumnCss ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? ((this.nativeView as any)?.Style?.GridColumnCss ?? '') : '';
   }
 
   get gridColumnStart(): string {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getGridColumnStart(this.nativeView);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.gridColumnStart;
     }
 
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? ((this.nativeView as any)?.Style?.GridColumnStartCss ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? ((this.nativeView as any)?.Style?.GridColumnStartCss ?? '') : '';
   }
 
   set gridColumnStart(value: string) {
@@ -5015,15 +5018,15 @@ export class Style {
     }
     // See gridAutoRows above.
     value = value == null ? '' : String(value);
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       nodeHelper().setGridColumnStart(this.nativeView, value);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       this.appleStyle.gridColumnStart = value;
     }
 
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       windowsSetGrid(this.nativeView, 'gridColumnStart', value);
     }
   }
@@ -5032,15 +5035,15 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getGridColumnEnd(this.nativeView);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.gridColumnEnd;
     }
 
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? ((this.nativeView as any)?.Style?.GridColumnEndCss ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? ((this.nativeView as any)?.Style?.GridColumnEndCss ?? '') : '';
   }
 
   set gridColumnEnd(value: string) {
@@ -5049,15 +5052,15 @@ export class Style {
     }
     // See gridAutoRows above.
     value = value == null ? '' : String(value);
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       nodeHelper().setGridColumnEnd(this.nativeView, value);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       this.appleStyle.gridColumnEnd = value;
     }
 
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       windowsSetGrid(this.nativeView, 'gridColumnEnd', value);
     }
   }
@@ -5068,15 +5071,15 @@ export class Style {
     }
     // See gridAutoRows above.
     value = value == null ? '' : String(value);
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       nodeHelper().setGridRow(this.nativeView, value);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       this.appleStyle.gridRow = value;
     }
 
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       windowsSetGrid(this.nativeView, 'gridRow', value);
     }
   }
@@ -5085,30 +5088,30 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getGridRow(this.nativeView);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.gridRow;
     }
 
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? ((this.nativeView as any)?.Style?.GridRowCss ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? ((this.nativeView as any)?.Style?.GridRowCss ?? '') : '';
   }
 
   get gridRowStart(): string {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getGridRowStart(this.nativeView);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.gridRowStart;
     }
 
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? ((this.nativeView as any)?.Style?.GridRowStartCss ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? ((this.nativeView as any)?.Style?.GridRowStartCss ?? '') : '';
   }
 
   set gridRowStart(value: string) {
@@ -5117,15 +5120,15 @@ export class Style {
     }
     // See gridAutoRows above.
     value = value == null ? '' : String(value);
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       nodeHelper().setGridRowStart(this.nativeView, value);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       this.appleStyle.gridRowStart = value;
     }
 
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       windowsSetGrid(this.nativeView, 'gridRowStart', value);
     }
   }
@@ -5134,15 +5137,15 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getGridRowEnd(this.nativeView);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.gridRowEnd;
     }
 
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? ((this.nativeView as any)?.Style?.GridRowEndCss ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? ((this.nativeView as any)?.Style?.GridRowEndCss ?? '') : '';
   }
 
   set gridRowEnd(value: string) {
@@ -5151,15 +5154,15 @@ export class Style {
     }
     // See gridAutoRows above.
     value = value == null ? '' : String(value);
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       nodeHelper().setGridRowEnd(this.nativeView, value);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       this.appleStyle.gridRowEnd = value;
     }
 
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       windowsSetGrid(this.nativeView, 'gridRowEnd', value);
     }
   }
@@ -5170,22 +5173,22 @@ export class Style {
     }
     // See gridAutoRows above.
     value = value == null ? '' : String(value);
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       nodeHelper().setGridArea(this.nativeView, value);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       this.appleStyle.gridArea = value;
     }
 
-    if ((__ANDROID__ || __APPLE__) && !this.view[isMasonView_]) {
+    if ((IS_ANDROID || IS_APPLE) && !this.view[isMasonView_]) {
       // A foreign leaf needs the native sync to flush and invalidate layout.
       // The grid string lives outside the buffer, so byte equality cannot skip it.
       this._turnSnapshot = false;
       this.setOrAppendState(StateKeys.NONE);
     }
 
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       windowsSetGrid(this.nativeView, 'gridArea', value);
     }
   }
@@ -5194,15 +5197,15 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getGridArea(this.nativeView);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.gridArea;
     }
 
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? ((this.nativeView as any)?.Style?.GridAreaCss ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? ((this.nativeView as any)?.Style?.GridAreaCss ?? '') : '';
   }
 
   set gridTemplateRows(value: string) {
@@ -5212,15 +5215,15 @@ export class Style {
     // null clears the template; also guards against a bare number (see gridAutoRows above).
     value = value == null ? '' : String(value);
     value = resolveGridTrackUnits(value, this.emBasisFor(value));
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       nodeHelper().setGridTemplateRows(this.nativeView, value);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       this.appleStyle.gridTemplateRows = value;
     }
 
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       windowsSetGrid(this.nativeView, 'gridTemplateRows', value);
     }
   }
@@ -5229,30 +5232,30 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getGridTemplateRows(this.nativeView);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.gridTemplateRows;
     }
 
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? ((this.nativeView as any)?.Style?.GridTemplateRowsCss ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? ((this.nativeView as any)?.Style?.GridTemplateRowsCss ?? '') : '';
   }
 
   get gridTemplateColumns() {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getGridTemplateColumns(this.nativeView);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.gridTemplateColumns;
     }
 
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? ((this.nativeView as any)?.Style?.GridTemplateColumnsCss ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? ((this.nativeView as any)?.Style?.GridTemplateColumnsCss ?? '') : '';
   }
 
   set gridTemplateColumns(value: string) {
@@ -5262,15 +5265,15 @@ export class Style {
     // null clears the template; also guards against a bare number (see gridAutoRows above).
     value = value == null ? '' : String(value);
     value = resolveGridTrackUnits(value, this.emBasisFor(value));
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       nodeHelper().setGridTemplateColumns(this.nativeView, value);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       this.appleStyle.gridTemplateColumns = value;
     }
 
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       windowsSetGrid(this.nativeView, 'gridTemplateColumns', value);
     }
   }
@@ -5279,15 +5282,15 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getGridTemplateAreas(this.nativeView);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.gridTemplateAreas;
     }
 
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? ((this.nativeView as any)?.Style?.GridTemplateAreasCss ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? ((this.nativeView as any)?.Style?.GridTemplateAreasCss ?? '') : '';
   }
 
   set gridTemplateAreas(value: string) {
@@ -5296,15 +5299,15 @@ export class Style {
     }
     // null clears it; also guards against a bare number (see gridAutoRows above).
     value = value == null ? '' : String(value);
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       nodeHelper().setGridTemplateAreas(this.nativeView, value);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       this.appleStyle.gridTemplateAreas = value;
     }
 
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       windowsSetGrid(this.nativeView, 'gridTemplateAreas', value);
     }
   }
@@ -5702,15 +5705,15 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getBackground(this.nativeView);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.background;
     }
 
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('background') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('background') ?? '') : '';
   }
 
   set background(value: string) {
@@ -5727,15 +5730,15 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getBackgroundImage(this.nativeView);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.backgroundImage;
     }
 
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('background-image') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('background-image') ?? '') : '';
   }
 
   set backgroundImage(value: string) {
@@ -5752,15 +5755,15 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getBackgroundRepeat(this.nativeView);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.backgroundRepeat;
     }
 
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('background-repeat') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('background-repeat') ?? '') : '';
   }
 
   set backgroundRepeat(value: string) {
@@ -5777,15 +5780,15 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getBackgroundPosition(this.nativeView);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.backgroundPosition;
     }
 
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('background-position') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('background-position') ?? '') : '';
   }
 
   set backgroundPosition(value: string) {
@@ -5802,15 +5805,15 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getBackgroundSize(this.nativeView);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.backgroundSize;
     }
 
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('background-size') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('background-size') ?? '') : '';
   }
 
   set backgroundSize(value: string) {
@@ -5827,15 +5830,15 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getBackgroundClip(this.nativeView);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.backgroundClip;
     }
 
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('background-clip') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('background-clip') ?? '') : '';
   }
 
   set backgroundClip(value: string) {
@@ -5852,13 +5855,13 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getBackgroundPositionX(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.backgroundPositionX;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('background-position-x') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('background-position-x') ?? '') : '';
   }
 
   set backgroundPositionX(value: string) {
@@ -5875,13 +5878,13 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getBackgroundPositionY(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.backgroundPositionY;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('background-position-y') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('background-position-y') ?? '') : '';
   }
 
   set backgroundPositionY(value: string) {
@@ -5898,13 +5901,13 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getBackgroundOrigin(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.backgroundOrigin;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('background-origin') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('background-origin') ?? '') : '';
   }
 
   set backgroundOrigin(value: string) {
@@ -5921,13 +5924,13 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getBackgroundAttachment(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.backgroundAttachment;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('background-attachment') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('background-attachment') ?? '') : '';
   }
 
   set backgroundAttachment(value: string) {
@@ -5944,13 +5947,13 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getBackgroundBlendMode(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.backgroundBlendMode;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('background-blend-mode') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('background-blend-mode') ?? '') : '';
   }
 
   set backgroundBlendMode(value: string) {
@@ -5977,15 +5980,15 @@ export class Style {
       return '';
     }
     if (this._borderRadiusCss === null) this._borderRadiusCss = this._radiusCssFromBuffer();
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return this._borderRadiusCss ?? nodeHelper().getBorderRadius(this.nativeView);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this._borderRadiusCss ?? this.appleStyle.borderRadius;
     }
 
-    if ((__WINDOWS__ || __LINUX__ || __HARMONYOS__) && this.style_view) return this._radiusCssFromBuffer();
+    if ((IS_WINDOWS || IS_LINUX || IS_HARMONYOS) && this.style_view) return this._radiusCssFromBuffer();
 
     return '';
   }
@@ -6183,13 +6186,13 @@ export class Style {
 
   get fontFamily(): string {
     if (!this.nativeView) return '';
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getFontFamily(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.fontFamily;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('font-family') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('font-family') ?? '') : '';
   }
 
   // `font-family` is a native Style property (builds a FontFace), not a
@@ -6219,13 +6222,13 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getTextDecorationLine(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.textDecorationLine;
     }
-    if ((__WINDOWS__ || __LINUX__ || __HARMONYOS__) && this.style_view) {
+    if ((IS_WINDOWS || IS_LINUX || IS_HARMONYOS) && this.style_view) {
       return textDecorationLineToCss(getUint8(this.style_view, StyleKeys.DECORATION_LINE));
     }
     return '';
@@ -6245,13 +6248,13 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getTextDecorationStyle(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.textDecorationStyle;
     }
-    if ((__WINDOWS__ || __LINUX__ || __HARMONYOS__) && this.style_view) {
+    if ((IS_WINDOWS || IS_LINUX || IS_HARMONYOS) && this.style_view) {
       return textDecorationStyleToCss(getUint8(this.style_view, StyleKeys.DECORATION_STYLE));
     }
     return '';
@@ -6271,13 +6274,13 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getTextDecorationColor(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.textDecorationColor;
     }
-    if ((__WINDOWS__ || __LINUX__ || __HARMONYOS__) && this.style_view) {
+    if ((IS_WINDOWS || IS_LINUX || IS_HARMONYOS) && this.style_view) {
       const argb = getUint32(this.style_view, StyleKeys.DECORATION_COLOR);
       return !getUint8(this.style_view, StyleKeys.DECORATION_COLOR_STATE) || argb === DECORATION_COLOR_UNSET ? 'currentcolor' : getMasonHost().argbToHex(argb);
     }
@@ -6298,14 +6301,14 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getBorder(this.nativeView);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.border;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('border') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('border') ?? '') : '';
   }
 
   set border(value: string) {
@@ -6320,13 +6323,13 @@ export class Style {
 
   get paddingCss() {
     if (!this.nativeView) return '';
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getPaddingCssValue(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.paddingCss;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('padding') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('padding') ?? '') : '';
   }
 
   set paddingCss(value: string | number) {
@@ -6343,13 +6346,13 @@ export class Style {
 
   get marginCss() {
     if (!this.nativeView) return '';
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getMarginCssValue(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.marginCss;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('margin') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('margin') ?? '') : '';
   }
 
   set marginCss(value: string | number) {
@@ -6365,13 +6368,13 @@ export class Style {
 
   get insetCss() {
     if (!this.nativeView) return '';
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getInsetCssValue(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.insetCss;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('inset') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('inset') ?? '') : '';
   }
 
   set insetCss(value: string | number) {
@@ -6445,15 +6448,15 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getFilter(this.nativeView);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.filter;
     }
 
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('filter') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('filter') ?? '') : '';
   }
 
   set filter(value: string) {
@@ -6470,15 +6473,15 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getBoxShadow(this.nativeView);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.boxShadow;
     }
 
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('box-shadow') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('box-shadow') ?? '') : '';
   }
 
   set 'box-shadow'(value: string) {
@@ -6503,15 +6506,15 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getTransform(this.nativeView);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.transform;
     }
 
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('transform') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('transform') ?? '') : '';
   }
 
   set transform(value: string) {
@@ -6551,6 +6554,7 @@ export class Style {
       if (typeof length === 'number') length = { value: length, unit: 'dip' };
       percent = length?.unit === '%';
       if (percent) offset = length.value;
+      else if (length?.unit === 'dppx') offset = length.value;
       else if (length?.unit === 'px') offset = layout.toDevicePixels(length.value);
       else if (length?.unit === 'dip') offset = length.value * layout.getDisplayDensity();
       else return;
@@ -6567,15 +6571,15 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getTextShadow(this.nativeView);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.textShadow;
     }
 
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('text-shadow') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('text-shadow') ?? '') : '';
   }
 
   set textShadow(value: string) {
@@ -6731,26 +6735,26 @@ export class Style {
     if (!this.nativeView) {
       return '';
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getCornerShape(this.nativeView);
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.cornerShape;
     }
 
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('corner-shape') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('corner-shape') ?? '') : '';
   }
 
   get cornerShapeTopLeft() {
     if (!this.nativeView) return '';
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getCornerShapeTopLeft(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.cornerShapeTopLeft;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('corner-shape-top-left') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('corner-shape-top-left') ?? '') : '';
   }
 
   set cornerShapeTopLeft(value: string) {
@@ -6765,13 +6769,13 @@ export class Style {
 
   get cornerShapeTopRight() {
     if (!this.nativeView) return '';
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getCornerShapeTopRight(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.cornerShapeTopRight;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('corner-shape-top-right') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('corner-shape-top-right') ?? '') : '';
   }
 
   set cornerShapeTopRight(value: string) {
@@ -6786,13 +6790,13 @@ export class Style {
 
   get cornerShapeBottomRight() {
     if (!this.nativeView) return '';
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getCornerShapeBottomRight(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.cornerShapeBottomRight;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('corner-shape-bottom-right') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('corner-shape-bottom-right') ?? '') : '';
   }
 
   set cornerShapeBottomRight(value: string) {
@@ -6807,13 +6811,13 @@ export class Style {
 
   get cornerShapeBottomLeft() {
     if (!this.nativeView) return '';
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getCornerShapeBottomLeft(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.cornerShapeBottomLeft;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('corner-shape-bottom-left') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('corner-shape-bottom-left') ?? '') : '';
   }
 
   set cornerShapeBottomLeft(value: string) {
@@ -6955,13 +6959,13 @@ export class Style {
 
   get borderImage(): string {
     if (!this.nativeView) return '';
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getBorderImage(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.borderImage;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('border-image') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('border-image') ?? '') : '';
   }
 
   set borderImage(value: string) {
@@ -7004,13 +7008,13 @@ export class Style {
 
   get fontFeatureSettings(): string {
     if (!this.nativeView) return 'normal';
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getFontFeatureSettings(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.fontFeatureSettings;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? this._windowsCss.get('font-feature-settings') || 'normal' : 'normal';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? this._windowsCss.get('font-feature-settings') || 'normal' : 'normal';
   }
 
   set fontFeatureSettings(value: string) {
@@ -7170,13 +7174,13 @@ export class Style {
 
   get backdropFilter(): string {
     if (!this.nativeView) return '';
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getBackdropFilter(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.backdropFilter;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('backdrop-filter') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('backdrop-filter') ?? '') : '';
   }
 
   set backdropFilter(value: string) {
@@ -7199,13 +7203,13 @@ export class Style {
 
   get maskImage(): string {
     if (!this.nativeView) return '';
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getMaskImage(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.maskImage;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('mask-image') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('mask-image') ?? '') : '';
   }
 
   set maskImage(value: string) {
@@ -7228,13 +7232,13 @@ export class Style {
 
   get maskSize(): string {
     if (!this.nativeView) return '';
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getMaskSize(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.maskSize;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('mask-size') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('mask-size') ?? '') : '';
   }
 
   set maskSize(value: string) {
@@ -7257,13 +7261,13 @@ export class Style {
 
   get maskPosition(): string {
     if (!this.nativeView) return '';
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getMaskPosition(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.maskPosition;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('mask-position') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('mask-position') ?? '') : '';
   }
 
   set maskPosition(value: string) {
@@ -7286,13 +7290,13 @@ export class Style {
 
   get maskRepeat(): string {
     if (!this.nativeView) return '';
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getMaskRepeat(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.maskRepeat;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('mask-repeat') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('mask-repeat') ?? '') : '';
   }
 
   set maskRepeat(value: string) {
@@ -7315,13 +7319,13 @@ export class Style {
 
   get maskOrigin(): string {
     if (!this.nativeView) return '';
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getMaskOrigin(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.maskOrigin;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('mask-origin') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('mask-origin') ?? '') : '';
   }
 
   set maskOrigin(value: string) {
@@ -7344,13 +7348,13 @@ export class Style {
 
   get maskClip(): string {
     if (!this.nativeView) return '';
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getMaskClip(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.maskClip;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('mask-clip') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('mask-clip') ?? '') : '';
   }
 
   set maskClip(value: string) {
@@ -7373,13 +7377,13 @@ export class Style {
 
   get maskMode(): string {
     if (!this.nativeView) return '';
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getMaskMode(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.maskMode;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('mask-mode') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('mask-mode') ?? '') : '';
   }
 
   set maskMode(value: string) {
@@ -7402,13 +7406,13 @@ export class Style {
 
   get maskComposite(): string {
     if (!this.nativeView) return '';
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getMaskComposite(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.maskComposite;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('mask-composite') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('mask-composite') ?? '') : '';
   }
 
   set maskComposite(value: string) {
@@ -7431,13 +7435,13 @@ export class Style {
 
   get clipPath(): string {
     if (!this.nativeView) return '';
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getClipPath(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.clipPath;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('clip-path') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('clip-path') ?? '') : '';
   }
 
   set clipPath(value: string) {
@@ -7460,13 +7464,13 @@ export class Style {
 
   get maskBorderSource(): string {
     if (!this.nativeView) return '';
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getMaskBorderSource(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.maskBorderSource;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('mask-border-source') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('mask-border-source') ?? '') : '';
   }
 
   set maskBorderSource(value: string) {
@@ -7489,13 +7493,13 @@ export class Style {
 
   get maskBorderSlice(): string {
     if (!this.nativeView) return '';
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getMaskBorderSlice(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.maskBorderSlice;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('mask-border-slice') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('mask-border-slice') ?? '') : '';
   }
 
   set maskBorderSlice(value: string) {
@@ -7518,13 +7522,13 @@ export class Style {
 
   get maskBorderWidth(): string {
     if (!this.nativeView) return '';
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getMaskBorderWidth(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.maskBorderWidth;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('mask-border-width') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('mask-border-width') ?? '') : '';
   }
 
   set maskBorderWidth(value: string) {
@@ -7547,13 +7551,13 @@ export class Style {
 
   get maskBorderOutset(): string {
     if (!this.nativeView) return '';
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getMaskBorderOutset(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.maskBorderOutset;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('mask-border-outset') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('mask-border-outset') ?? '') : '';
   }
 
   set maskBorderOutset(value: string) {
@@ -7576,13 +7580,13 @@ export class Style {
 
   get maskBorderRepeat(): string {
     if (!this.nativeView) return '';
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getMaskBorderRepeat(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.maskBorderRepeat;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('mask-border-repeat') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('mask-border-repeat') ?? '') : '';
   }
 
   set maskBorderRepeat(value: string) {
@@ -7605,13 +7609,13 @@ export class Style {
 
   get maskBorderMode(): string {
     if (!this.nativeView) return '';
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return nodeHelper().getMaskBorderMode(this.nativeView);
     }
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this.appleStyle.maskBorderMode;
     }
-    return __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? (this._windowsCss.get('mask-border-mode') ?? '') : '';
+    return IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? (this._windowsCss.get('mask-border-mode') ?? '') : '';
   }
 
   set maskBorderMode(value: string) {

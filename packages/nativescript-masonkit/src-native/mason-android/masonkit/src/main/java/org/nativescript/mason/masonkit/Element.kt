@@ -1229,7 +1229,7 @@ internal fun Element.applyLayoutFlat(rootNode: Node, tree: MasonLayoutTree) {
           val layoutHeight = height
 
           val position = node.style.position
-          if (position == Position.Fixed || position == Position.Sticky || view is Li) {
+          if (node.isSpecialLayoutNode) {
             node.markSpecialLayoutAncestors()
           }
 
@@ -1297,18 +1297,20 @@ internal fun Element.applyLayoutFlat(rootNode: Node, tree: MasonLayoutTree) {
 
           val isPlainContainer = view.javaClass === org.nativescript.mason.masonkit.View::class.java
           if (childCnt > 0 && canPruneCleanSubtree(
-              isRoot = false,
-              isPlainContainer = isPlainContainer,
-              subtreeDirty = node.subtreeLayoutDirty,
-              sameTreeSlot = sameTreeSlot,
-              skipMeasureAndLayout = skipMeasureAndLayout,
-              sameContentSize = sameContentSize,
-              sameChildCount = prevChildCount == childCnt,
-              hasOffset = frame.offsetX != 0f || frame.offsetY != 0f,
-              hasSpecialDescendant = node.hasSpecialLayoutDescendant,
-              isSpecialNode = node.isLifted || node.holdsOutOfFlow || node.detailsRole != 0 ||
-                node.detailsHidden || position == Position.Fixed || position == Position.Sticky,
-              hasAdjacentFloat = node.layoutParent?.hasFloatedChildBesides(node) == true
+              SubtreePruneContext(
+                isRoot = false,
+                isPlainContainer = isPlainContainer,
+                subtreeDirty = node.subtreeLayoutDirty,
+                sameTreeSlot = sameTreeSlot,
+                skipMeasureAndLayout = skipMeasureAndLayout,
+                sameContentSize = sameContentSize,
+                sameChildCount = prevChildCount == childCnt,
+                hasOffset = frame.offsetX != 0f || frame.offsetY != 0f,
+                hasSpecialDescendant = node.hasSpecialLayoutDescendant,
+                isSpecialNode = node.isLifted || node.holdsOutOfFlow || node.detailsRole != 0 ||
+                  node.detailsHidden || node.isSpecialLayoutNode,
+                hasAdjacentFloat = node.layoutParent?.hasFloatedChildBesides(node) == true
+              )
             )
           ) {
             pruneChildren = true
@@ -1458,27 +1460,39 @@ internal fun Element.applyLayoutFlat(rootNode: Node, tree: MasonLayoutTree) {
 internal fun isDefiniteSizeType(type: Byte): Boolean =
   type == Dimension.Kind.Points.value || type == Dimension.Kind.Percent.value || type == StyleKeys.CALC_TYPE
 
+// Only fixed Points dimensions guarantee text edits cannot depend on or alter ancestor sizing.
+@JvmOverloads
 internal fun isFixedSizeTextBox(
   widthType: Byte,
   heightType: Byte,
-  hasParentTextHost: Boolean
-): Boolean = !hasParentTextHost && isDefiniteSizeType(widthType) && isDefiniteSizeType(heightType)
+  hasParentTextHost: Boolean,
+  hasInlineBoxChildren: Boolean = false
+): Boolean =
+  !hasParentTextHost &&
+    !hasInlineBoxChildren &&
+    widthType == Dimension.Kind.Points.value &&
+    heightType == Dimension.Kind.Points.value
 
-internal fun canPruneCleanSubtree(
-  isRoot: Boolean,
-  isPlainContainer: Boolean,
-  subtreeDirty: Boolean,
-  sameTreeSlot: Boolean,
-  skipMeasureAndLayout: Boolean,
-  sameContentSize: Boolean,
-  sameChildCount: Boolean,
-  hasOffset: Boolean,
-  hasSpecialDescendant: Boolean,
-  isSpecialNode: Boolean,
-  hasAdjacentFloat: Boolean
-): Boolean {
-  if (isRoot || !isPlainContainer || subtreeDirty || !sameTreeSlot) return false
-  if (!skipMeasureAndLayout || !sameContentSize || !sameChildCount) return false
-  if (hasOffset || hasSpecialDescendant || isSpecialNode || hasAdjacentFloat) return false
-  return true
+internal data class SubtreePruneContext(
+  val isRoot: Boolean = false,
+  val isPlainContainer: Boolean = true,
+  val subtreeDirty: Boolean = false,
+  val sameTreeSlot: Boolean = true,
+  val skipMeasureAndLayout: Boolean = true,
+  val sameContentSize: Boolean = true,
+  val sameChildCount: Boolean = true,
+  val hasOffset: Boolean = false,
+  val hasSpecialDescendant: Boolean = false,
+  val isSpecialNode: Boolean = false,
+  val hasAdjacentFloat: Boolean = false
+) {
+  fun canPrune(): Boolean =
+    !isRoot && isPlainContainer && !subtreeDirty && sameTreeSlot &&
+      skipMeasureAndLayout && sameContentSize && sameChildCount &&
+      !hasOffset && !hasSpecialDescendant && !isSpecialNode && !hasAdjacentFloat
 }
+
+internal fun isSpecialLayoutPosition(position: Position): Boolean =
+  position == Position.Absolute || position == Position.Fixed || position == Position.Sticky
+
+internal fun canPruneCleanSubtree(ctx: SubtreePruneContext): Boolean = ctx.canPrune()

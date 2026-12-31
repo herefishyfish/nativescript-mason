@@ -40,6 +40,7 @@ export type {
   Dip,
   LengthDipUnit,
   LengthPxUnit,
+  LengthDppxUnit,
   LengthPercentUnit,
   LengthType,
   Length,

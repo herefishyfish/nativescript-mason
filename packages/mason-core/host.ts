@@ -1,4 +1,5 @@
 import { encodeWindowsMask as encodeMaskSpec, WINDOWS_MASK_PROPERTIES as MASK_SPEC_PROPERTIES } from './mask-spec';
+import { IS_DESKTOP } from './platform';
 
 export interface MasonColor {
   readonly r: number;
@@ -24,7 +25,7 @@ export interface MasonHost {
   parseColor(value: string): MasonColor | null;
   /** Creates a host-appropriate color representation from a, r, g, b (0-255). */
   createColor(a: number, r: number, g: number, b: number): unknown;
-  /** Formats a 32-bit ARGB integer as a hex string (#RRGGBB or #AARRGGBB). */
+  /** Formats a 32-bit ARGB integer as a CSS hex string (#RRGGBB or #RRGGBBAA). */
   argbToHex(argb: number): string;
   /** Converts modern CSS color syntax (e.g. oklch, color-mix) to rgba(...) or null. */
   colorToRgba(color: string): string | null;
@@ -214,7 +215,7 @@ export function pureArgbToHex(argb: number): string {
   const r = (u >>> 16) & 0xff;
   const g = (u >>> 8) & 0xff;
   const b = u & 0xff;
-  return a === 0xff ? `#${hex2(r)}${hex2(g)}${hex2(b)}` : `#${hex2(a)}${hex2(r)}${hex2(g)}${hex2(b)}`;
+  return a === 0xff ? `#${hex2(r)}${hex2(g)}${hex2(b)}` : `#${hex2(r)}${hex2(g)}${hex2(b)}${hex2(a)}`;
 }
 
 export function makeMasonColor(a: number, r: number, g: number, b: number): MasonColor {
@@ -237,22 +238,60 @@ export function makeMasonColor(a: number, r: number, g: number, b: number): Maso
   } as MasonColor;
 }
 
+const CSS_NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
+
+function parseStrictNumber(token: string): number {
+  if (!CSS_NUMBER_RE.test(token)) return NaN;
+  const n = Number(token);
+  return Number.isFinite(n) ? n : NaN;
+}
+
 function parseRgbChannel(token: string): number {
   if (token.endsWith('%')) {
-    const pct = parseFloat(token.slice(0, -1));
+    const pct = parseStrictNumber(token.slice(0, -1));
     return Number.isFinite(pct) ? clampByte((pct / 100) * 255) : NaN;
   }
-  const n = parseFloat(token);
+  const n = parseStrictNumber(token);
   return Number.isFinite(n) ? clampByte(n) : NaN;
 }
 
 function parseAlphaChannel(token: string): number {
   if (token.endsWith('%')) {
-    const pct = parseFloat(token.slice(0, -1));
+    const pct = parseStrictNumber(token.slice(0, -1));
     return Number.isFinite(pct) ? clampByte((pct / 100) * 255) : NaN;
   }
-  const n = parseFloat(token);
+  const n = parseStrictNumber(token);
   return Number.isFinite(n) ? clampByte(n * 255) : NaN;
+}
+
+function splitColorArgs(body: string): { channels: [string, string, string]; alpha?: string } | null {
+  const trimmed = body.trim();
+  if (!trimmed) return null;
+  const hasComma = trimmed.includes(',');
+  const hasSlash = trimmed.includes('/');
+  if (hasComma && hasSlash) return null;
+  if (hasComma) {
+    const parts = trimmed.split(',').map((p) => p.trim());
+    if (parts.length !== 3 && parts.length !== 4) return null;
+    if (parts.some((p) => !p || /\s/.test(p))) return null;
+    return {
+      channels: [parts[0], parts[1], parts[2]],
+      alpha: parts.length === 4 ? parts[3] : undefined,
+    };
+  }
+  if (hasSlash) {
+    const slashParts = trimmed.split('/');
+    if (slashParts.length !== 2) return null;
+    const left = slashParts[0].trim();
+    const right = slashParts[1].trim();
+    if (!left || !right || /\s/.test(right)) return null;
+    const channels = left.split(/\s+/);
+    if (channels.length !== 3) return null;
+    return { channels: [channels[0], channels[1], channels[2]], alpha: right };
+  }
+  const channels = trimmed.split(/\s+/);
+  if (channels.length !== 3) return null;
+  return { channels: [channels[0], channels[1], channels[2]] };
 }
 
 function hslToRgb(h: number, s: number, l: number): [number, number, number] {
@@ -276,11 +315,11 @@ function hslToRgb(h: number, s: number, l: number): [number, number, number] {
 
 function parseHue(token: string): number {
   const lower = token.toLowerCase();
-  if (lower.endsWith('deg')) return parseFloat(lower.slice(0, -3));
-  if (lower.endsWith('grad')) return parseFloat(lower.slice(0, -4)) * 0.9;
-  if (lower.endsWith('rad')) return (parseFloat(lower.slice(0, -3)) * 180) / Math.PI;
-  if (lower.endsWith('turn')) return parseFloat(lower.slice(0, -4)) * 360;
-  return parseFloat(lower);
+  if (lower.endsWith('deg')) return parseStrictNumber(lower.slice(0, -3));
+  if (lower.endsWith('grad')) return parseStrictNumber(lower.slice(0, -4)) * 0.9;
+  if (lower.endsWith('rad')) return (parseStrictNumber(lower.slice(0, -3)) * 180) / Math.PI;
+  if (lower.endsWith('turn')) return parseStrictNumber(lower.slice(0, -4)) * 360;
+  return parseStrictNumber(lower);
 }
 
 /** Pure CSS color parser supporting hex (#RGB/#RGBA/#RRGGBB/#RRGGBBAA), rgb/rgba, hsl/hsla, and named colors. */
@@ -324,44 +363,24 @@ export function pureParseColor(raw: string): MasonColor | null {
 
   const rgbMatch = /^rgba?\((.+)\)$/.exec(text);
   if (rgbMatch) {
-    const body = rgbMatch[1].trim();
-    const slashParts = body.split('/');
-    if (slashParts.length > 2) return null;
-    const rgbTokens = slashParts[0]
-      .trim()
-      .split(/[\s,]+/)
-      .filter(Boolean);
-    let alphaToken: string | undefined = slashParts[1]?.trim();
-    if (!alphaToken && rgbTokens.length === 4) {
-      alphaToken = rgbTokens.pop();
-    }
-    if (rgbTokens.length !== 3) return null;
-    const r = parseRgbChannel(rgbTokens[0]);
-    const g = parseRgbChannel(rgbTokens[1]);
-    const b = parseRgbChannel(rgbTokens[2]);
-    const a = alphaToken !== undefined ? parseAlphaChannel(alphaToken) : 255;
+    const args = splitColorArgs(rgbMatch[1]);
+    if (!args) return null;
+    const r = parseRgbChannel(args.channels[0]);
+    const g = parseRgbChannel(args.channels[1]);
+    const b = parseRgbChannel(args.channels[2]);
+    const a = args.alpha !== undefined ? parseAlphaChannel(args.alpha) : 255;
     if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b) || Number.isNaN(a)) return null;
     return makeMasonColor(a, r, g, b);
   }
 
   const hslMatch = /^hsla?\((.+)\)$/.exec(text);
   if (hslMatch) {
-    const body = hslMatch[1].trim();
-    const slashParts = body.split('/');
-    if (slashParts.length > 2) return null;
-    const hslTokens = slashParts[0]
-      .trim()
-      .split(/[\s,]+/)
-      .filter(Boolean);
-    let alphaToken: string | undefined = slashParts[1]?.trim();
-    if (!alphaToken && hslTokens.length === 4) {
-      alphaToken = hslTokens.pop();
-    }
-    if (hslTokens.length !== 3) return null;
-    const h = parseHue(hslTokens[0]);
-    const s = hslTokens[1].endsWith('%') ? parseFloat(hslTokens[1].slice(0, -1)) / 100 : NaN;
-    const l = hslTokens[2].endsWith('%') ? parseFloat(hslTokens[2].slice(0, -1)) / 100 : NaN;
-    const a = alphaToken !== undefined ? parseAlphaChannel(alphaToken) : 255;
+    const args = splitColorArgs(hslMatch[1]);
+    if (!args) return null;
+    const h = parseHue(args.channels[0]);
+    const s = args.channels[1].endsWith('%') ? parseStrictNumber(args.channels[1].slice(0, -1)) / 100 : NaN;
+    const l = args.channels[2].endsWith('%') ? parseStrictNumber(args.channels[2].slice(0, -1)) / 100 : NaN;
+    const a = args.alpha !== undefined ? parseAlphaChannel(args.alpha) : 255;
     if (Number.isNaN(h) || Number.isNaN(s) || Number.isNaN(l) || Number.isNaN(a)) return null;
     const [r, g, b] = hslToRgb(h, s, l);
     return makeMasonColor(a, r, g, b);
@@ -370,7 +389,7 @@ export function pureParseColor(raw: string): MasonColor | null {
   return null;
 }
 
-function pureJoinPath(...parts: string[]): string {
+export function pureJoinPath(...parts: string[]): string {
   const cleaned = parts.filter((p) => p !== '');
   if (cleaned.length === 0) return '';
   const sep = cleaned[0].includes('\\') ? '\\' : '/';
@@ -392,7 +411,7 @@ function pureGetViewById(root: any, id: string): any {
 }
 
 function defaultHost(): MasonHost {
-  const isDesktop = (typeof __WINDOWS__ !== 'undefined' && __WINDOWS__) || (typeof __LINUX__ !== 'undefined' && __LINUX__) || (typeof __HARMONYOS__ !== 'undefined' && __HARMONYOS__);
+  const isDesktop = IS_DESKTOP;
   return {
     getDisplayDensity: () => 1,
     getScreenScale: () => currentHost.getDisplayDensity(),

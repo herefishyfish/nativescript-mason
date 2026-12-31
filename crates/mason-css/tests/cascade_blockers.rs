@@ -706,3 +706,364 @@ fn step5_malformed_css_never_panics() {
         let _ = engine.restyle_subtree(1, None);
     }
 }
+
+// ===========================================================================
+// REGRESSIONS: Security DoS, Nesting, :has(), Invalidation, Layers, Media, Values
+// ===========================================================================
+
+#[test]
+fn regression_nesting_universal_and_non_head_ampersand() {
+    let mut e = CssEngine::new();
+    e.set_stylesheet(
+        "s",
+        ".parent { * { color: #ff0000; } } \
+         .box { *.child { color: #00ff00; } } \
+         .card { .sub & { color: #0000ff; } } \
+         .x { color: #ff0000 !important /* comment */; @media (min-width: 100px) { background-color: #00ff00; } } \
+         .x { color: #0000ff; }",
+    );
+    e.register_node(1, "div", None);
+    e.set_classes(1, "parent");
+    e.register_node(2, "span", None);
+    e.append_child(1, 2);
+
+    e.register_node(3, "div", None);
+    e.set_classes(3, "box child");
+    e.register_node(4, "div", None);
+    e.set_classes(4, "box");
+    e.register_node(5, "span", None);
+    e.set_classes(5, "child");
+    e.append_child(4, 5);
+
+    e.register_node(6, "div", None);
+    e.set_classes(6, "sub");
+    e.register_node(7, "div", None);
+    e.set_classes(7, "card");
+    e.append_child(6, 7);
+
+    e.register_node(8, "div", None);
+    e.set_classes(8, "card");
+    e.register_node(9, "div", None);
+    e.set_classes(9, "sub");
+    e.register_node(10, "span", None);
+    e.append_child(8, 9);
+    e.append_child(9, 10);
+
+    e.register_node(11, "div", None);
+    e.set_classes(11, "x");
+
+    for root in [1, 3, 4, 6, 8, 11] {
+        e.restyle_subtree(root, None);
+    }
+    assert_eq!(e.computed_property(1, "color"), None);
+    assert_eq!(e.computed_property(2, "color"), Some("#ff0000"));
+    assert_eq!(e.computed_property(3, "color"), None);
+    assert_eq!(e.computed_property(5, "color"), Some("#00ff00"));
+    assert_eq!(e.computed_property(7, "color"), Some("#0000ff"));
+    assert_eq!(e.computed_property(10, "color"), None);
+    assert_eq!(e.computed_property(11, "color"), Some("#ff0000"));
+    assert_eq!(e.computed_property(11, "background-color"), Some("#00ff00"));
+}
+
+#[test]
+fn regression_has_child_chains_scope_bound_and_siblings() {
+    let mut e = CssEngine::new();
+    e.set_stylesheet(
+        "s",
+        r#"
+        .card:has(> .header > .title) { color: #ff0000; }
+        .outer .scope-card:has(.outer .inner) { background-color: #00ff00; }
+        .a:has(+ .b) { border-color: #0000ff; }
+        .a:has(~ .c) { outline-color: #ffff00; }
+        "#,
+    );
+    // card(1) > .header(2) > .title(3)
+    e.register_node(1, "div", None);
+    e.set_classes(1, "card");
+    e.register_node(2, "div", None);
+    e.set_classes(2, "header");
+    e.register_node(3, "div", None);
+    e.set_classes(3, "title");
+    e.append_child(1, 2);
+    e.append_child(2, 3);
+    // .header.card(4) > .title(5) MUST NOT match
+    e.register_node(4, "div", None);
+    e.set_classes(4, "header card");
+    e.register_node(5, "div", None);
+    e.set_classes(5, "title");
+    e.append_child(4, 5);
+    // .outer(6) > .scope-card(7) > .inner(8) MUST NOT match
+    e.register_node(6, "div", None);
+    e.set_classes(6, "outer");
+    e.register_node(7, "div", None);
+    e.set_classes(7, "scope-card");
+    e.register_node(8, "div", None);
+    e.set_classes(8, "inner");
+    e.append_child(6, 7);
+    e.append_child(7, 8);
+    // parent(9) > [.a(10), .b(11), .c(12)]
+    e.register_node(9, "div", None);
+    e.register_node(10, "div", None);
+    e.set_classes(10, "a");
+    e.register_node(11, "div", None);
+    e.set_classes(11, "b");
+    e.register_node(12, "div", None);
+    e.set_classes(12, "c");
+    e.append_child(9, 10);
+    e.append_child(9, 11);
+    e.append_child(9, 12);
+
+    for root in [1, 4, 6, 9] {
+        e.restyle_subtree(root, None);
+    }
+    assert_eq!(e.computed_property(1, "color"), Some("#ff0000"));
+    assert_eq!(e.computed_property(4, "color"), None);
+    assert_eq!(e.computed_property(7, "background-color"), None);
+    assert_eq!(e.computed_property(10, "border-color"), Some("#0000ff"));
+    assert_eq!(e.computed_property(10, "outline-color"), Some("#ffff00"));
+}
+
+#[test]
+fn regression_incremental_invalidation_has_structural_sibling_and_reparent() {
+    // 1. :has() append / remove / reparent
+    let mut e = CssEngine::new();
+    e.set_stylesheet("s", ".card:has(.badge) { border-color: #ff0000; }");
+    e.register_node(1, "div", None);
+    e.set_classes(1, "card");
+    e.register_node(2, "span", None);
+    e.set_classes(2, "badge");
+    e.register_node(3, "div", None);
+    e.set_classes(3, "card");
+    e.restyle_subtree(1, None);
+    e.restyle_subtree(3, None);
+    assert_eq!(e.computed_property(1, "border-color"), None);
+    e.append_child(1, 2);
+    e.restyle_subtree(1, None);
+    assert_eq!(e.computed_property(1, "border-color"), Some("#ff0000"));
+    // Reparent badge from card 1 to card 3
+    e.append_child(3, 2);
+    e.restyle_subtree(1, None);
+    e.restyle_subtree(3, None);
+    assert_eq!(e.computed_property(1, "border-color"), None);
+    assert_eq!(e.computed_property(3, "border-color"), Some("#ff0000"));
+
+    // 2. .a:has(.b) .d and .a:has(.b) + .c
+    let mut e = CssEngine::new();
+    e.set_stylesheet(
+        "s",
+        ".a:has(.b) .d { color: #00ff00; } .a:has(.b) + .c { color: #0000ff; }",
+    );
+    for (id, cls) in [(1, ""), (2, "a"), (3, ""), (4, "d"), (5, "c")] {
+        e.register_node(id, "div", None);
+        if !cls.is_empty() {
+            e.set_classes(id, cls);
+        }
+    }
+    e.append_child(1, 2);
+    e.append_child(2, 3);
+    e.append_child(2, 4);
+    e.append_child(1, 5);
+    e.restyle_subtree(1, None);
+    e.add_class(3, "b");
+    e.restyle_subtree(1, None);
+    assert_eq!(e.computed_property(4, "color"), Some("#00ff00"));
+    assert_eq!(e.computed_property(5, "color"), Some("#0000ff"));
+
+    // 3. li:first-child .label and .row:last-child .label
+    let mut e = CssEngine::new();
+    e.set_stylesheet(
+        "s",
+        "li:first-child .label { color: #ff0000; } li:last-child .label { background-color: #00ff00; }",
+    );
+    e.register_node(1, "ul", None);
+    e.register_node(2, "li", None);
+    e.register_node(3, "li", None);
+    e.register_node(4, "span", None);
+    e.set_classes(4, "label");
+    e.register_node(5, "span", None);
+    e.set_classes(5, "label");
+    e.append_child(1, 2);
+    e.append_child(2, 5);
+    e.append_child(1, 3);
+    e.append_child(3, 4);
+    e.restyle_subtree(1, None);
+    assert_eq!(e.computed_property(4, "color"), None);
+    assert_eq!(e.computed_property(4, "background-color"), Some("#00ff00"));
+    e.remove_child(1, 2);
+    e.restyle_subtree(1, None);
+    assert_eq!(e.computed_property(4, "color"), Some("#ff0000"));
+
+    // 4. .a + .b after insert_before / remove_child
+    let mut e = CssEngine::new();
+    e.set_stylesheet("s", ".a + .b { color: #ff0000; }");
+    e.register_node(1, "div", None);
+    e.register_node(2, "div", None);
+    e.set_classes(2, "a");
+    e.register_node(3, "div", None);
+    e.set_classes(3, "b");
+    e.append_child(1, 3);
+    e.restyle_subtree(1, None);
+    assert_eq!(e.computed_property(3, "color"), None);
+    e.insert_before(1, 2, Some(3));
+    e.restyle_subtree(1, None);
+    assert_eq!(e.computed_property(3, "color"), Some("#ff0000"));
+    e.remove_child(1, 2);
+    e.restyle_subtree(1, None);
+    assert_eq!(e.computed_property(3, "color"), None);
+}
+
+#[test]
+fn regression_layer_insert_rule_order_and_media_gating() {
+    let mut e = CssEngine::new();
+    e.set_stylesheet(
+        "s",
+        "@layer theme { .x { color: #0000ff; } } @layer base { .x { color: #ff0000; } }",
+    );
+    e.register_node(1, "div", None);
+    e.set_classes(1, "x");
+    e.restyle_subtree(1, None);
+    assert_eq!(e.computed_property(1, "color"), Some("#ff0000"));
+    e.insert_rule("s", "@layer base, theme;", 0).unwrap();
+    e.restyle_subtree(1, None);
+    assert_eq!(e.computed_property(1, "color"), Some("#0000ff"));
+
+    // Non-matching @media must NOT declare global layer order, until viewport matches.
+    let mut e2 = CssEngine::new();
+    e2.set_stylesheet(
+        "s",
+        r#"
+        @media (min-width: 99999px) { @layer second, first; }
+        @layer first { .x { color: #ff0000; } }
+        @layer second { .x { color: #00ff00; } }
+        "#,
+    );
+    e2.register_node(1, "div", None);
+    e2.set_classes(1, "x");
+    e2.restyle_subtree(1, None);
+    assert_eq!(e2.computed_property(1, "color"), Some("#00ff00"));
+    e2.set_viewport(100_000.0, 1.0);
+    e2.restyle_subtree(1, None);
+    assert_eq!(e2.computed_property(1, "color"), Some("#ff0000"));
+}
+
+#[test]
+fn regression_dom_class_style_attrs_and_media_syntax() {
+    let mut e = CssEngine::new();
+    e.register_node(1, "div", None);
+    e.set_attribute(1, "class", "btn primary");
+    e.set_attribute(1, "style", "color: red");
+    e.set_attribute(1, "id", "hero");
+    assert_eq!(e.matches_selector(1, r#"[id="hero"]"#), Ok(true));
+    assert_eq!(e.matches_selector(1, r#"[class~="btn"]"#), Ok(true));
+    assert_eq!(e.matches_selector(1, "[class]"), Ok(true));
+    assert_eq!(e.matches_selector(1, r#"[style*="color"]"#), Ok(true));
+
+    let env = MediaEnv {
+        viewport_width: 320.0,
+        ..MediaEnv::default()
+    };
+    assert!(!parse_media_query_list("(min-width: 99999px),").matches(&env));
+    assert!(!parse_media_query_list(", (min-width: 99999px)").matches(&env));
+    assert!(!parse_media_query_list(",").matches(&env));
+    assert!(!parse_media_query_list("screen and (min-width: 99999px) or (min-width: 1px)").matches(&env));
+    assert!(parse_media_query_list("screen and ((min-width: 99999px) or (min-width: 1px))").matches(&env));
+}
+
+#[test]
+fn regression_var_injection_background_current_color_font_keywords_and_border_none() {
+    let mut mason = Mason::new();
+    let n1 = mason.create_node();
+    let n2 = mason.create_node();
+    let n3 = mason.create_node();
+    let n4 = mason.create_node();
+    let mut e = CssEngine::new();
+    e.set_stylesheet(
+        "s",
+        r#"
+        .inj { background-color: #ff0000; a-prop: var(--bad); padding-top: 20px; }
+        .cur { color: #ff0000; background: currentColor; }
+        .big { font-size: xx-large; padding-top: 1em; }
+        .noborder { width: 100px; height: 100px; box-sizing: content-box; border-top-width: 10px; border-top-style: none; border-bottom: none; }
+        "#,
+    );
+    e.register_node(1, "div", Some(n1.id()));
+    e.set_classes(1, "inj");
+    e.set_inline_property(1, "--bad", "x; background-color: #00ff00");
+    e.register_node(2, "div", Some(n2.id()));
+    e.set_classes(2, "cur");
+    e.register_node(3, "div", Some(n3.id()));
+    e.set_classes(3, "big");
+    e.register_node(4, "div", Some(n4.id()));
+    e.set_classes(4, "noborder");
+
+    for id in [1, 2, 3, 4] {
+        e.restyle_subtree(id, Some(&mut mason));
+    }
+
+    // 1. No declaration injection or swallowing via var()
+    let b1 = style_bytes(&mason, n1.id());
+    assert_eq!(read_u32_le(&b1, StyleKeys::BACKGROUND_COLOR), 0xFFFF_0000);
+    assert_eq!(read_f32_le(&b1, StyleKeys::PADDING_TOP_VALUE), 20.0);
+
+    // 2. background: currentColor resolves from element's own color even without parent color
+    let b2 = style_bytes(&mason, n2.id());
+    assert_eq!(b2[StyleKeys::BACKGROUND_COLOR_STATE as usize], 1);
+    assert_eq!(read_u32_le(&b2, StyleKeys::BACKGROUND_COLOR), 0xFFFF_0000);
+    assert_eq!(e.node(2).unwrap().computed.background_color, Some(0xFFFF_0000));
+
+    // 3. font-size: xx-large writes 32px to buffer
+    let b3 = style_bytes(&mason, n3.id());
+    assert_eq!(read_f32_le(&b3, StyleKeys::FONT_SIZE), 32.0);
+    assert_eq!(b3[StyleKeys::FONT_SIZE_STATE as usize], 1);
+    assert_eq!(read_f32_le(&b3, StyleKeys::PADDING_TOP_VALUE), 32.0);
+
+    // 4. border-top-style: none and border-bottom: none compute 0 layout border
+    mason.compute_wh(n4.id(), 400.0, 400.0);
+    let l4 = mason.layout_raw(n4.id());
+    assert_eq!(l4.border.top, 0.0);
+    assert_eq!(l4.border.bottom, 0.0);
+    assert_eq!(l4.size.height, 100.0);
+}
+
+#[test]
+fn regression_dos_guards_billion_laughs_selector_explosion_nesting_and_cycles() {
+    // 1. Billion-laughs var() DoS is bounded by MAX_VAR_EXPANSIONS / MAX_VAR_OUTPUT_BYTES
+    let mut vars = mason_css::CustomProps::new();
+    vars.insert("--v0".into(), "aaaaaaaaaa".into());
+    for i in 1..=20 {
+        vars.insert(format!("--v{i}"), format!("var(--v{p}) var(--v{p})", p = i - 1));
+    }
+    let res = mason_css::resolve_vars("var(--v20)", &vars);
+    assert!(res.is_empty(), "billion laughs var() should abort cleanly");
+
+    // 2. Combinatorial nested selector explosion is capped at 256
+    let list = (0..20).map(|i| format!(".c{i}")).collect::<Vec<_>>().join(", ");
+    let sheet = parse_stylesheet(&format!("{list} {{ {list} {{ {list} {{ color: red; }} }} }}"));
+    for rule in &sheet.rules {
+        assert!(rule.selectors.len() <= 256);
+    }
+
+    // 3. Deep nesting in rules, @media, :is(), and media parens never overflows stack
+    let deep_rules = format!("{}color: red;{}", ".a { ".repeat(150), " }".repeat(150));
+    let _ = parse_stylesheet(&deep_rules);
+    let deep_media = format!("{}.a {{ color: red; }}{}", "@media (min-width: 1px) { ".repeat(150), " }".repeat(150));
+    let _ = parse_stylesheet(&deep_media);
+    let deep_is = format!("{}.a{}", ":is(".repeat(150), ")".repeat(150));
+    assert!(mason_css::parse_selector_list(&deep_is).is_err());
+    let deep_mp = format!("{}(min-width: 1px){}", "(".repeat(150), ")".repeat(150));
+    assert!(!parse_media_query_list(&deep_mp).matches(&MediaEnv::default()));
+
+    // 4. DOM self/ancestor cycles in append_child and insert_before are rejected
+    let mut e = CssEngine::new();
+    e.register_node(1, "div", None);
+    e.register_node(2, "div", None);
+    e.append_child(1, 2);
+    e.append_child(2, 1); // cycle! must be ignored
+    e.append_child(1, 1); // self-cycle! must be ignored
+    e.insert_before(2, 1, None); // cycle! must be ignored
+    assert_eq!(e.node(1).unwrap().parent, None);
+    assert_eq!(e.node(2).unwrap().parent, Some(1));
+    assert_eq!(e.node(1).unwrap().children, vec![2]);
+    assert!(e.node(2).unwrap().children.is_empty());
+    e.restyle_subtree(1, None);
+}

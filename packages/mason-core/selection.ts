@@ -1,23 +1,24 @@
 import { DOMRect, unionOf } from './dom-rect';
 import { nativeOf, rectsFrom } from './geometry';
 import { getMasonHost } from './host';
+import { IS_ANDROID, IS_APPLE } from './platform';
 import { flushStyleSyncs } from './style';
 
 function selectedText(): string {
-  if (__ANDROID__) return org.nativescript.mason.masonkit.TextSelection.text();
-  if (__APPLE__) return MasonTextSelection.text;
+  if (IS_ANDROID) return org.nativescript.mason.masonkit.TextSelection.text();
+  if (IS_APPLE) return MasonTextSelection.text;
   return getMasonHost().getMasonEngine().SelectionText?.() ?? '';
 }
 
 function selectedRects(): DOMRect[] {
-  if (__ANDROID__) return rectsFrom(org.nativescript.mason.masonkit.TextSelection.rects());
-  if (__APPLE__) return rectsFrom(MasonTextSelection.rects);
+  if (IS_ANDROID) return rectsFrom(org.nativescript.mason.masonkit.TextSelection.rects());
+  if (IS_APPLE) return rectsFrom(MasonTextSelection.rects);
   return rectsFrom(getMasonHost().getMasonEngine().SelectionRects?.());
 }
 
 function select(native: any): void {
-  if (__ANDROID__) org.nativescript.mason.masonkit.TextSelection.select(native);
-  else if (__APPLE__) MasonTextSelection.select(native);
+  if (IS_ANDROID) org.nativescript.mason.masonkit.TextSelection.select(native);
+  else if (IS_APPLE) MasonTextSelection.select(native);
   else getMasonHost().getMasonEngine().Select?.(native);
 }
 

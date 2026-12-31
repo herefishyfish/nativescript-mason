@@ -1092,19 +1092,13 @@ namespace winrt::NativeScript::Mason::implementation
             // Visual-only text change (FONT_COLOR, TEXT_SHADOWS, DECORATION_*, CARET_COLOR), optionally
             // alongside visual-only box properties (background-color, border-color, outline): repaint
             // text/atlas without walking ancestors to root InvalidateMeasure().
-            if (m_inlineOwner)
+            constexpr auto kVisText = mason_leaf::kVisualTextKeys;
+            const bool hasOtherVisualKeys = !m_inlineOwner &&
+                (((dirty[0] & ~kVisText[0]) | (dirty[1] & ~kVisText[1]) | (dirty[2] & ~kVisText[2]) | (dirty[3] & ~kVisText[3])) != 0);
+            RepaintTextOrHost(false, hasOtherVisualKeys);
+            if (!m_inlineOwner && mason_leaf::AnyDirty(dirty, mason_leaf::kOutlineKeys))
             {
-                auto* host = TopHost();
-                host->m_paragraphDirty = true;
-                host->RepaintInPlace(false, false);
-            }
-            else
-            {
-                constexpr auto kVisText = mason_leaf::kVisualTextKeys;
-                const bool hasOtherVisualKeys =
-                    ((dirty[0] & ~kVisText[0]) | (dirty[1] & ~kVisText[1]) | (dirty[2] & ~kVisText[2]) | (dirty[3] & ~kVisText[3])) != 0;
-                RepaintInPlace(false, hasOtherVisualKeys);
-                if (mason_leaf::AnyDirty(dirty, mason_leaf::kOutlineKeys)) mason_focus::ApplyStop(get_strong().as<mux::UIElement>());
+                mason_focus::ApplyStop(get_strong().as<mux::UIElement>());
             }
             return;
         }
@@ -1607,16 +1601,7 @@ namespace winrt::NativeScript::Mason::implementation
         if (parsed == m_shadows) return;
         m_shadows = std::move(parsed);
         m_paragraphDirty = true;
-        if (m_inlineOwner)
-        {
-            auto* host = TopHost();
-            host->m_paragraphDirty = true;
-            host->RepaintInPlace(false, false);
-        }
-        else
-        {
-            RepaintInPlace(false, false);
-        }
+        RepaintTextOrHost(false, false);
     }
 
     void Text::SetFontFeatureSettings(hstring const& value)
@@ -1983,6 +1968,14 @@ namespace winrt::NativeScript::Mason::implementation
         mason_leaf::StyleChanged(get_strong().as<mux::UIElement>(), m_node);
     }
 
+    namespace
+    {
+        inline bool IsDefinitePointsType(uint8_t type) noexcept
+        {
+            return type == 1;
+        }
+    }
+
     bool Text::CanRepaintInPlace() const
     {
         if (m_inlineOwner || m_hostsBoxes || m_itemized || !m_node) return false;
@@ -1993,19 +1986,21 @@ namespace winrt::NativeScript::Mason::implementation
         namespace sk = mason_style_keys;
         if (!d || len <= sk::kHeightType) return false;
         if (d[sk::kDisplay] == 0) return false;
-        auto isDefinite = [](uint8_t type) {
-            return type == 1 || type == 2 || type == static_cast<uint8_t>(sk::kCalcType);
-        };
-        const bool fixedWidth = isDefinite(d[sk::kWidthType]);
-        const bool fixedHeight = isDefinite(d[sk::kHeightType]);
-        if (fixedWidth && fixedHeight) return true;
-        if (m_measureCache && m_measureCache->noWrap && m_ellipsis && fixedHeight)
+        return IsDefinitePointsType(d[sk::kWidthType]) && IsDefinitePointsType(d[sk::kHeightType]);
+    }
+
+    void Text::RepaintTextOrHost(bool resetMeasureCache, bool alsoInvalidateArrange)
+    {
+        if (m_inlineOwner)
         {
-            float flexGrow = 0.0f;
-            if (len >= sk::kFlexGrow + sizeof(float)) std::memcpy(&flexGrow, d + sk::kFlexGrow, sizeof(float));
-            if (fixedWidth || flexGrow > 0.0f) return true;
+            auto* host = TopHost();
+            host->m_paragraphDirty = true;
+            host->RepaintInPlace(resetMeasureCache, false);
         }
-        return false;
+        else
+        {
+            RepaintInPlace(resetMeasureCache, alsoInvalidateArrange);
+        }
     }
 
     void Text::RepaintInPlace(bool resetMeasureCache, bool alsoInvalidateArrange)

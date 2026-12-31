@@ -1,10 +1,15 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "outDir": "../../dist/out-tsc/mason-core",
+    "outDir": "./dist",
     "rootDir": ".",
-    "allowJs": true
+    "module": "CommonJS",
+    "noEmitHelpers": false,
+    "importHelpers": false,
+    "allowJs": true,
+    "declaration": true,
+    "isolatedModules": true
   },
-  "exclude": ["**/*.spec.ts", "**/*.test.ts"],
-  "include": ["**/*.ts", "ambient.d.ts"]
+  "exclude": ["dist", "**/*.spec.ts", "**/*.test.ts"],
+  "include": ["**/*.ts", "container-rules.js", "ambient.d.ts"]
 }

@@ -26,28 +26,7 @@ export { frameworkRegistry, readChildNodes, readLinkedList, type MasonFrameworkA
 export { hasTextRun } from './text-runs';
 import { registerAppFontsDirectory } from './fonts';
 export { registerAppFontsDirectory };
-export {
-  configureMasonHost,
-  getMasonHost,
-  resetMasonHost,
-  MASON_BATCH_MAGIC,
-  MASON_BATCH_VERSION,
-  MASON_BATCH_HEADER_SIZE,
-  MasonBatchOpcode,
-  MasonBatchNodeKind,
-  MasonBatchNodeFlag,
-  MasonBatchScrollFlag,
-  MasonBatchScrollExtra,
-  MasonBatchInputProp,
-  MasonBatchEventMask,
-  MasonBatchEncoder,
-  decodeMasonBatch,
-  type MasonColor,
-  type MasonHost,
-  type MasonBatchResult,
-  type DecodedBatchCommand,
-  type DecodedMasonBatch,
-} from '@triniwiz/mason-core';
+export * from './core-exports';
 
 registerAppFontsDirectory();
 

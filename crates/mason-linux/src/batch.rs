@@ -1,8 +1,8 @@
 //! `MASON_BATCH_PROTOCOL v1` executor for `mason-linux` (GTK4).
 //!
-//! Decodes batches with [`mason_core::batch::BatchIter`] and applies all 15 opcodes directly
-//! against GTK4 [`Element`] / [`gtk::ScrolledWindow`] / [`TextNode`] / foreign widgets without
-//! per-property JS-to-C FFI crossings.
+//! Validates batches upfront with [`mason_core::batch::validate_batch`] so malformed inputs leave
+//! zero partial mutations, then applies all 15 opcodes directly against GTK4 [`Element`] /
+//! [`gtk::ScrolledWindow`] / [`TextNode`] / foreign widgets without per-property FFI crossings.
 
 use crate::content;
 use crate::element::{foreign_leaf, Element, Kind, LAYOUT_KEYS};
@@ -12,16 +12,35 @@ use crate::textnode::TextNode;
 use gtk::glib;
 use gtk::prelude::*;
 use mason_core::batch::{
-    commit_state_u128, BatchCmd, BatchIter, BatchNodeKind, MasonBatchAriaProp, EVENT_MASK_FOCUS_BLUR,
-    EVENT_MASK_HOVER, EVENT_MASK_INPUT_CHANGE, EVENT_MASK_KEY, EVENT_MASK_LAYOUT,
-    EVENT_MASK_POINTER, EVENT_MASK_SCROLL, EVENT_MASK_TAP_CLICK, INPUT_PROP_CHECKED,
-    INPUT_PROP_DISABLED, INPUT_PROP_FOCUS, INPUT_PROP_MAX_LENGTH, INPUT_PROP_MULTILINE,
-    INPUT_PROP_PLACEHOLDER, INPUT_PROP_READONLY, INPUT_PROP_SECURE, INPUT_PROP_VALUE,
-    NODE_FLAG_ANONYMOUS, SCROLL_FLAG_SHOW_INDICATOR, SCROLL_FLAG_X, SCROLL_FLAG_Y,
+    commit_state_u128, validate_batch, BatchCmd, BatchError, BatchIter, BatchNodeKind,
+    MasonBatchAriaProp, EVENT_MASK_FOCUS_BLUR, EVENT_MASK_HOVER, EVENT_MASK_INPUT_CHANGE,
+    EVENT_MASK_KEY, EVENT_MASK_LAYOUT, EVENT_MASK_POINTER, EVENT_MASK_SCROLL,
+    EVENT_MASK_TAP_CLICK, INPUT_PROP_CHECKED, INPUT_PROP_DISABLED, INPUT_PROP_FOCUS,
+    INPUT_PROP_MAX_LENGTH, INPUT_PROP_MULTILINE, INPUT_PROP_PLACEHOLDER, INPUT_PROP_READONLY,
+    INPUT_PROP_SECURE, INPUT_PROP_VALUE, NODE_FLAG_ANONYMOUS, SCROLL_FLAG_SHOW_INDICATOR,
+    SCROLL_FLAG_X, SCROLL_FLAG_Y,
 };
-use mason_core::style::StyleKeys;
-use mason_core::AvailableSpace;
+use mason_core::css::background::BgProperty;
+use mason_core::css::buffer_keys::color_flag;
+use mason_core::style::{StateKeys, StyleKeys};
+use mason_core::{AvailableSpace, Id};
 use std::collections::HashMap;
+
+const REF_COUNT_START: usize = StyleKeys::REF_COUNT as usize;
+const REF_COUNT_END: usize = REF_COUNT_START + 4;
+
+#[inline]
+fn read_u32_le(buf: &[u8], offset: usize) -> u32 {
+    buf.get(offset..offset + 4)
+        .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+#[inline]
+fn overlaps_ref_count(offset: u16, len: usize) -> bool {
+    let start = offset as usize;
+    let end = start.saturating_add(len);
+    len > 0 && start < REF_COUNT_END && end > REF_COUNT_START
+}
 
 enum BatchEntry {
     Element(Element),
@@ -59,6 +78,96 @@ impl BatchEntry {
             Self::Foreign(w) => w.clone().upcast(),
         }
     }
+
+    fn node_id(&self) -> Option<Id> {
+        match self {
+            Self::Element(el) | Self::Scroll { content: el, .. } => el.node_id(),
+            Self::Foreign(w) => Some(foreign_leaf(w).id()),
+            Self::TextNode(_) => None,
+        }
+    }
+
+    fn style_mut(&self) -> Option<&'static mut [u8]> {
+        match self {
+            Self::Element(el) | Self::Scroll { content: el, .. } => {
+                Some(engine::style_mut(&el.node()))
+            }
+            Self::Foreign(w) => Some(engine::style_mut(&foreign_leaf(w))),
+            Self::TextNode(_) => None,
+        }
+    }
+
+    fn sync_style(&self, dirty: u128) {
+        match self {
+            Self::Element(el) | Self::Scroll { content: el, .. } => el.style_synced(dirty),
+            Self::Foreign(w) => {
+                if dirty & LAYOUT_KEYS != 0 {
+                    let leaf = foreign_leaf(w);
+                    mason().mark_dirty(leaf.id());
+                    content::foreign_synced(w);
+                    if let Some(parent) = Element::mason_parent(w) {
+                        parent.invalidate_layout();
+                    }
+                }
+            }
+            Self::TextNode(_) => {}
+        }
+    }
+
+    fn set_text(&self, text: &str) {
+        match self {
+            Self::TextNode(tn) => tn.set_data(text),
+            Self::Element(el) if el.kind().is_text() => crate::text::set_content(el, text),
+            Self::Element(el)
+                if matches!(el.kind(), Kind::Input | Kind::TextArea)
+                    || el.input_state().is_some() =>
+            {
+                crate::input::set_value(el, text);
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_scroll_options(
+        &self,
+        apply_scroll_to: bool,
+        scroll_flags: u32,
+        scroll_x: f32,
+        scroll_y: f32,
+    ) {
+        match self {
+            Self::Scroll { window, content } => {
+                #[cfg(not(target_env = "ohos"))]
+                {
+                    let sx = (scroll_flags & SCROLL_FLAG_X) != 0;
+                    let sy = (scroll_flags & SCROLL_FLAG_Y) != 0;
+                    let show_ind = (scroll_flags & SCROLL_FLAG_SHOW_INDICATOR) != 0;
+                    let active_policy = if show_ind {
+                        gtk::PolicyType::Automatic
+                    } else {
+                        gtk::PolicyType::External
+                    };
+                    window.set_policy(
+                        if sx { active_policy } else { gtk::PolicyType::Never },
+                        if sy { active_policy } else { gtk::PolicyType::Never },
+                    );
+                }
+                #[cfg(target_env = "ohos")]
+                let _ = (window, scroll_flags);
+                if apply_scroll_to {
+                    content.flush_layout();
+                    let left = crate::scroll::web_left(content, scroll_x as f64, true);
+                    crate::scroll::web_scroll_to(content, left, scroll_y as f64, false, false);
+                }
+            }
+            Self::Element(el) if apply_scroll_to => {
+                el.flush_layout();
+                let left = crate::scroll::web_left(el, scroll_x as f64, true);
+                crate::scroll::web_scroll_to(el, left, scroll_y as f64, false, false);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Stateful node table for executing `MASON_BATCH_PROTOCOL v1` batches on the GTK main thread.
@@ -84,6 +193,16 @@ fn aria_prop_name(prop_id: u16) -> Option<&'static str> {
     MasonBatchAriaProp::from_u16(prop_id).map(MasonBatchAriaProp::as_attr_name)
 }
 
+fn parse_opacity(value: &str) -> Option<f64> {
+    let trimmed = value.trim();
+    let v = if let Some(pct) = trimmed.strip_suffix('%') {
+        pct.trim().parse::<f64>().ok()? / 100.0
+    } else {
+        trimmed.parse::<f64>().ok()?
+    };
+    v.is_finite().then(|| v.clamp(0.0, 1.0))
+}
+
 impl BatchContext {
     pub fn new() -> Self {
         Self::default()
@@ -100,30 +219,48 @@ impl BatchContext {
 
     /// Returns `(x, y, width, height)` for `node_id` from its latest Mason layout.
     pub fn get_rect(&self, node_id: u32) -> Option<[f32; 4]> {
-        let entry = self.nodes.get(&node_id)?;
-        let id = match entry {
-            BatchEntry::Element(el) | BatchEntry::Scroll { content: el, .. } => el.node_id()?,
-            BatchEntry::Foreign(w) => foreign_leaf(w).id(),
-            BatchEntry::TextNode(_) => return None,
-        };
+        let id = self.nodes.get(&node_id).and_then(BatchEntry::node_id)?;
         let l = engine::layout(id);
         Some([l.location.x, l.location.y, l.size.width, l.size.height])
     }
 
-    /// Decodes and executes a `MASON_BATCH_PROTOCOL v1` command buffer.
+    /// Validates and executes a `MASON_BATCH_PROTOCOL v1` command buffer atomically with respect
+    /// to decode/protocol errors (zero partial mutations if any record is malformed).
     ///
     /// Returns the number of commands executed on success, or a negative error code on failure.
     pub fn exec(&mut self, cmds: &[u8], strings: &[u8]) -> i32 {
-        let iter = match BatchIter::new(cmds, strings) {
-            Ok(it) => it,
-            Err(_) => return -1,
-        };
+        if let Err(err) = validate_batch(cmds, strings) {
+            return match err {
+                BatchError::TruncatedHeader
+                | BatchError::InvalidMagic(_)
+                | BatchError::UnsupportedVersion(_) => -1,
+                _ => -2,
+            };
+        }
 
+        // Defense in depth: ensure no record writes into StyleKeys::REF_COUNT before mutating.
+        let Ok(check_iter) = BatchIter::new(cmds, strings) else {
+            return -1;
+        };
+        for item in check_iter {
+            match item {
+                Ok(BatchCmd::WriteStyleBytes {
+                    style_offset,
+                    bytes,
+                    ..
+                }) if overlaps_ref_count(style_offset, bytes.len()) => return -2,
+                Ok(_) => {}
+                Err(_) => return -2,
+            }
+        }
+
+        let Ok(iter) = BatchIter::new(cmds, strings) else {
+            return -1;
+        };
         let mut count: i32 = 0;
         for item in iter {
-            let cmd = match item {
-                Ok(c) => c,
-                Err(_) => return -2,
+            let Ok(cmd) = item else {
+                return -2;
             };
             self.apply(cmd);
             count = count.saturating_add(1);
@@ -172,15 +309,11 @@ impl BatchContext {
                 style_offset,
                 bytes,
             } => {
-                let Some(entry) = self.nodes.get(&node_id) else {
+                if overlaps_ref_count(style_offset, bytes.len()) {
                     return;
-                };
-                let buf = match entry {
-                    BatchEntry::Element(el) | BatchEntry::Scroll { content: el, .. } => {
-                        engine::style_mut(&el.node())
-                    }
-                    BatchEntry::Foreign(w) => engine::style_mut(&foreign_leaf(w)),
-                    BatchEntry::TextNode(_) => return,
+                }
+                let Some(buf) = self.nodes.get(&node_id).and_then(BatchEntry::style_mut) else {
+                    return;
                 };
                 let start = style_offset as usize;
                 let end = start + bytes.len();
@@ -196,34 +329,20 @@ impl BatchContext {
                 state_high_lo,
                 state_high_hi,
             } => {
-                let dirty = commit_state_u128(state_low_lo, state_low_hi, state_high_lo, state_high_hi);
-                match self.nodes.get(&node_id) {
-                    Some(BatchEntry::Element(el) | BatchEntry::Scroll { content: el, .. }) => {
-                        el.style_synced(dirty);
-                    }
-                    Some(BatchEntry::Foreign(w)) => {
-                        if dirty & LAYOUT_KEYS != 0 {
-                            let leaf = foreign_leaf(w);
-                            mason().mark_dirty(leaf.id());
-                            content::foreign_synced(w);
-                            if let Some(parent) = Element::mason_parent(w) {
-                                parent.invalidate_layout();
-                            }
-                        }
-                    }
-                    _ => {}
+                let dirty =
+                    commit_state_u128(state_low_lo, state_low_hi, state_high_lo, state_high_hi);
+                if let Some(entry) = self.nodes.get(&node_id) {
+                    entry.sync_style(dirty);
                 }
             }
 
             BatchCmd::ApplyCssDecls { node_id, decls } => self.op_apply_css_decls(node_id, decls),
 
-            BatchCmd::SetText { node_id, text } => match self.nodes.get(&node_id) {
-                Some(BatchEntry::TextNode(tn)) => tn.set_data(text),
-                Some(BatchEntry::Element(el)) if el.kind().is_text() => {
-                    crate::text::set_content(el, text);
+            BatchCmd::SetText { node_id, text } => {
+                if let Some(entry) = self.nodes.get(&node_id) {
+                    entry.set_text(text);
                 }
-                _ => {}
-            },
+            }
 
             BatchCmd::SetImageSrc { node_id, src } => {
                 if let Some(el) = self.nodes.get(&node_id).and_then(BatchEntry::element) {
@@ -237,7 +356,11 @@ impl BatchContext {
                 scroll_flags,
                 scroll_x,
                 scroll_y,
-            } => self.op_set_scroll_options(node_id, apply_scroll_to, scroll_flags, scroll_x, scroll_y),
+            } => {
+                if let Some(entry) = self.nodes.get(&node_id) {
+                    entry.apply_scroll_options(apply_scroll_to, scroll_flags, scroll_x, scroll_y);
+                }
+            }
 
             BatchCmd::SetInputProp {
                 node_id,
@@ -255,8 +378,11 @@ impl BatchContext {
                 node_id,
                 avail_width,
                 avail_height,
-                dpi_scale: _,
+                dpi_scale,
             } => {
+                if dpi_scale > 0.0 && dpi_scale.is_finite() {
+                    mason().set_device_scale(dpi_scale);
+                }
                 if let Some(el) = self.nodes.get(&node_id).and_then(BatchEntry::element) {
                     let w = if avail_width < 0.0 || !avail_width.is_finite() {
                         AvailableSpace::MaxContent
@@ -332,10 +458,7 @@ impl BatchContext {
             }
             BatchNodeKind::Li => BatchEntry::Element(Element::new(Kind::Li)),
             BatchNodeKind::Br => BatchEntry::Element(Element::new(Kind::Br)),
-            BatchNodeKind::Foreign => {
-                // Foreign widgets are attached via `mason_linux_batch_register_foreign`.
-                return;
-            }
+            BatchNodeKind::Foreign => return,
         };
         self.nodes.insert(node_id, entry);
     }
@@ -374,80 +497,97 @@ impl BatchContext {
         } else {
             16.0
         };
+        let rem = 16.0;
         let buf = engine::style_mut(&el.node());
-        let at = StyleKeys::FONT_COLOR as usize;
-        let current = buf
-            .get(at..at + 4)
-            .map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
+        let current = read_u32_le(buf, StyleKeys::FONT_COLOR as usize);
         let current = if current == 0 { 0xff00_0000 } else { current };
         let basis = BoxBasis {
-            lengths: LengthBasis { em, rem: 16.0, viewport },
+            lengths: LengthBasis { em, rem, viewport },
             scale: 1.0,
         };
         let applied = apply_block(decls, &basis, current, buf);
         if applied.state != 0 {
             el.style_synced(applied.state);
         }
+        let resolved_color = {
+            let c = read_u32_le(engine::style(&el.node()), StyleKeys::FONT_COLOR as usize);
+            if c == 0 { current } else { c }
+        };
         for (prop, value) in &applied.rest {
-            if prop.eq_ignore_ascii_case("font-family") {
-                if el.input_state().is_some() {
-                    crate::input::set_font_family(el, value);
-                } else {
-                    if el.kind().is_text() {
-                        crate::text::set_font_family(el, value);
-                    }
-                    content::set_font_family(el, value);
-                }
-            } else if prop.eq_ignore_ascii_case("cursor") {
-                crate::hover::set_cursor(el, value);
-            }
+            self.apply_rest_css_prop(el, prop, value, resolved_color, em, rem);
         }
     }
 
-    fn op_set_scroll_options(
+    fn apply_rest_css_prop(
         &self,
-        node_id: u32,
-        apply_scroll_to: bool,
-        scroll_flags: u32,
-        scroll_x: f32,
-        scroll_y: f32,
+        el: &Element,
+        prop: &str,
+        value: &str,
+        current_color: u32,
+        em: f32,
+        rem: f32,
     ) {
-        let Some(entry) = self.nodes.get(&node_id) else {
-            return;
-        };
-        match entry {
-            BatchEntry::Scroll { window, content } => {
-                #[cfg(not(target_env = "ohos"))]
-                {
-                    let sx = (scroll_flags & SCROLL_FLAG_X) != 0;
-                    let sy = (scroll_flags & SCROLL_FLAG_Y) != 0;
-                    let show_ind = (scroll_flags & SCROLL_FLAG_SHOW_INDICATOR) != 0;
-                    let active_policy = if show_ind {
-                        gtk::PolicyType::Automatic
+        if prop.eq_ignore_ascii_case("font-family") {
+            if el.input_state().is_some() {
+                crate::input::set_font_family(el, value);
+            } else {
+                if el.kind().is_text() {
+                    crate::text::set_font_family(el, value);
+                }
+                content::set_font_family(el, value);
+            }
+        } else if prop.eq_ignore_ascii_case("cursor") {
+            crate::hover::set_cursor(el, value);
+        } else if prop.eq_ignore_ascii_case("opacity") {
+            if let Some(op) = parse_opacity(value) {
+                el.set_opacity(op);
+                el.queue_draw();
+            }
+        } else if prop.eq_ignore_ascii_case("pointer-events") {
+            let pe = if value.trim().eq_ignore_ascii_case("none") { 1 } else { 0 };
+            el.set_pointer_events(pe);
+        } else if prop.eq_ignore_ascii_case("background-color") {
+            if let Some(c) = mason_core::css::color::parse_color_str(value) {
+                let argb = match c {
+                    mason_core::css::color::CssColor::Argb(v) => v,
+                    mason_core::css::color::CssColor::CurrentColor => current_color,
+                };
+                let buf = engine::style_mut(&el.node());
+                let at = StyleKeys::BACKGROUND_COLOR as usize;
+                if at + 4 <= buf.len() {
+                    buf[at..at + 4].copy_from_slice(&argb.to_le_bytes());
+                    el.style_synced(StateKeys::BACKGROUND_COLOR.bits());
+                }
+            }
+        } else if let Some(bg_prop) = background_prop_from_name(prop) {
+            if let Some((flags, color)) = crate::ffi::apply_background_prop(el, bg_prop, value) {
+                if bg_prop == BgProperty::Shorthand {
+                    let argb = if flags & color_flag::SET as u32 == 0 {
+                        0
+                    } else if flags & color_flag::CURRENT_COLOR as u32 != 0 {
+                        current_color
                     } else {
-                        gtk::PolicyType::External
+                        color
                     };
-                    window.set_policy(
-                        if sx { active_policy } else { gtk::PolicyType::Never },
-                        if sy { active_policy } else { gtk::PolicyType::Never },
-                    );
-                }
-                #[cfg(target_env = "ohos")]
-                let _ = (window, scroll_flags);
-                if apply_scroll_to {
-                    content.flush_layout();
-                    let left = crate::scroll::web_left(content, scroll_x as f64, true);
-                    crate::scroll::web_scroll_to(content, left, scroll_y as f64, false, false);
+                    let buf = engine::style_mut(&el.node());
+                    let at = StyleKeys::BACKGROUND_COLOR as usize;
+                    if at + 4 <= buf.len() {
+                        buf[at..at + 4].copy_from_slice(&argb.to_le_bytes());
+                        el.style_synced(StateKeys::BACKGROUND_COLOR.bits());
+                    }
                 }
             }
-            BatchEntry::Element(el) => {
-                if apply_scroll_to {
-                    el.flush_layout();
-                    let left = crate::scroll::web_left(el, scroll_x as f64, true);
-                    crate::scroll::web_scroll_to(el, left, scroll_y as f64, false, false);
-                }
-            }
-            _ => {}
+        } else if prop.eq_ignore_ascii_case("box-shadow") {
+            crate::ffi::apply_box_shadow(el, value, current_color, em, rem);
+        } else if prop.eq_ignore_ascii_case("text-shadow") {
+            crate::ffi::apply_text_shadow(el, value, current_color, em, rem);
+        } else if prop.eq_ignore_ascii_case("filter") {
+            crate::ffi::apply_filter(el, value, false, current_color, em, rem);
+        } else if prop.eq_ignore_ascii_case("backdrop-filter") {
+            crate::ffi::apply_filter(el, value, true, current_color, em, rem);
+        } else if prop.eq_ignore_ascii_case("transform") {
+            let (w, h) = el.layout_size();
+            crate::ffi::apply_transform(el, value, w as f64, h as f64, em, rem);
         }
     }
 
@@ -469,7 +609,10 @@ impl BatchContext {
                 crate::input::set_kind(el, kind);
             }
             INPUT_PROP_MULTILINE => {}
-            INPUT_PROP_MAX_LENGTH => crate::input::set_int(el, "max", int_val as i32),
+            INPUT_PROP_MAX_LENGTH => {
+                let max_len = if int_val == 0xFFFF { -1 } else { int_val as i32 };
+                crate::input::set_int(el, "max", max_len);
+            }
             INPUT_PROP_CHECKED => crate::input::set_checked(el, int_val != 0),
             INPUT_PROP_FOCUS => {
                 if int_val != 0 {
@@ -538,5 +681,27 @@ impl BatchContext {
                 }
             }
         }
+    }
+}
+
+fn background_prop_from_name(prop: &str) -> Option<BgProperty> {
+    if prop.eq_ignore_ascii_case("background") {
+        Some(BgProperty::Shorthand)
+    } else if prop.eq_ignore_ascii_case("background-image") {
+        Some(BgProperty::Image)
+    } else if prop.eq_ignore_ascii_case("background-size") {
+        Some(BgProperty::Size)
+    } else if prop.eq_ignore_ascii_case("background-position") {
+        Some(BgProperty::Position)
+    } else if prop.eq_ignore_ascii_case("background-repeat") {
+        Some(BgProperty::Repeat)
+    } else if prop.eq_ignore_ascii_case("background-origin") {
+        Some(BgProperty::Origin)
+    } else if prop.eq_ignore_ascii_case("background-clip") {
+        Some(BgProperty::Clip)
+    } else if prop.eq_ignore_ascii_case("background-attachment") {
+        Some(BgProperty::Attachment)
+    } else {
+        None
     }
 }

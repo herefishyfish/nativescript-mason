@@ -1,5 +1,6 @@
 import { DOMRect, unionOf } from './dom-rect';
 import { getMasonHost } from './host';
+import { IS_ANDROID, IS_APPLE, IS_DESKTOP } from './platform';
 import { flushStyleSyncs } from './style';
 import { isMasonView_, native_ } from './symbols';
 
@@ -28,10 +29,10 @@ let shared: Float64Array | null | undefined;
 function sharedValues(native: AnyView): Float64Array | null {
   if (shared === undefined) {
     shared = null;
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       const { Geometry } = org.nativescript.mason.masonkit;
       if (typeof Geometry.sharedBuffer === 'function') shared = new Float64Array((ArrayBuffer as any).from(Geometry.sharedBuffer()));
-    } else if (__APPLE__ && typeof native.mason_readClientRects === 'function') {
+    } else if (IS_APPLE && typeof native.mason_readClientRects === 'function') {
       shared = new Float64Array(interop.bufferFromData(native.mason_geometryBuffer));
     }
   }
@@ -43,15 +44,15 @@ export function clientRects(view: AnyView): DOMRect[] {
   const native = nativeOf(view);
   if (!native) return [];
   flushStyleSyncs();
-  const values = __ANDROID__ || __APPLE__ ? sharedValues(native) : null;
+  const values = IS_ANDROID || IS_APPLE ? sharedValues(native) : null;
   if (values) {
-    const count: number = __ANDROID__ ? org.nativescript.mason.masonkit.Geometry.readClientRects(native) : native.mason_readClientRects();
+    const count: number = IS_ANDROID ? org.nativescript.mason.masonkit.Geometry.readClientRects(native) : native.mason_readClientRects();
     if (count >= 0) return rectsIn(values, count * 4);
   }
   let text: unknown;
-  if (__ANDROID__) text = org.nativescript.mason.masonkit.Geometry.clientRects(native);
-  else if (__APPLE__) text = native.mason_clientRects;
-  else if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) text = getMasonHost().getMasonEngine().ClientRects(native);
+  if (IS_ANDROID) text = org.nativescript.mason.masonkit.Geometry.clientRects(native);
+  else if (IS_APPLE) text = native.mason_clientRects;
+  else if (IS_DESKTOP) text = getMasonHost().getMasonEngine().ClientRects(native);
   return rectsFrom(text);
 }
 
@@ -76,15 +77,15 @@ export function offsetBox(view: AnyView, ancestor: AnyView = null): OffsetBox {
   let v: ArrayLike<number> = [];
   if (native) {
     flushStyleSyncs();
-    const values = __ANDROID__ || __APPLE__ ? sharedValues(native) : null;
+    const values = IS_ANDROID || IS_APPLE ? sharedValues(native) : null;
     let text: unknown;
     if (values) {
-      if (__ANDROID__) org.nativescript.mason.masonkit.Geometry.readOffsetBox(native, from);
+      if (IS_ANDROID) org.nativescript.mason.masonkit.Geometry.readOffsetBox(native, from);
       else native.mason_readOffsetBox(from);
       v = values;
-    } else if (__ANDROID__) text = org.nativescript.mason.masonkit.Geometry.offsetBox(native, from);
-    else if (__APPLE__) text = native.mason_offsetBox(from);
-    else if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) text = getMasonHost().getMasonEngine().OffsetBox(native, from);
+    } else if (IS_ANDROID) text = org.nativescript.mason.masonkit.Geometry.offsetBox(native, from);
+    else if (IS_APPLE) text = native.mason_offsetBox(from);
+    else if (IS_DESKTOP) text = getMasonHost().getMasonEngine().OffsetBox(native, from);
     if (text) v = numbers(text);
   }
   if (v.length < 12) return { left: 0, top: 0, width: 0, height: 0, border: NO_SIDES, padding: NO_SIDES };

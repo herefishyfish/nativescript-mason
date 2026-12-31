@@ -165,6 +165,7 @@
     <ClInclude Include="InlineAutomationPeer.h" />
     <ClInclude Include="InlineStop.h" />
     <ClInclude Include="BatchExecutor.h" />
+    <ClInclude Include="BatchProtocol.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="pch.cpp">
@@ -201,6 +202,8 @@
     <ClCompile Include="Viewport.cpp" />
     <ClCompile Include="InlineAutomationPeer.cpp" />
     <ClCompile Include="InlineStop.cpp" />
+    <ClCompile Include="BatchEvents.cpp" />
+    <ClCompile Include="BatchStyleOps.cpp" />
     <ClCompile Include="BatchExecutor.cpp" />
     <ClCompile Include="exports.cpp" />
     <!-- cppwinrt generates module.g.cpp (DllGetActivationFactory / DllCanUnloadNow) under

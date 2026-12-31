@@ -26,6 +26,8 @@ pub struct CssNode {
     pub(crate) normalized_tag: String,
     pub element_id: Option<String>,
     pub classes: SmallVec<[String; 6]>,
+    pub(crate) class_attr: Option<String>,
+    pub(crate) style_attr: Option<String>,
     pub attrs: FxHashMap<String, String>,
     pub pseudo_state: PseudoState,
     pub parent: Option<CssNodeId>,
@@ -54,6 +56,8 @@ impl CssNode {
             normalized_tag: normalize_tag_name(tag),
             element_id: None,
             classes: SmallVec::new(),
+            class_attr: None,
+            style_attr: None,
             attrs: FxHashMap::default(),
             pseudo_state: PseudoState::empty(),
             parent: None,
@@ -104,6 +108,12 @@ impl MatchElement for DomView<'_> {
         let n = self.nodes.get(&id)?;
         if name.eq_ignore_ascii_case("id") {
             return n.element_id.as_deref();
+        }
+        if name.eq_ignore_ascii_case("class") {
+            return n.class_attr.as_deref();
+        }
+        if name.eq_ignore_ascii_case("style") {
+            return n.style_attr.as_deref();
         }
         n.attrs.get(&name.to_ascii_lowercase()).map(|s| s.as_str())
     }

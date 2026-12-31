@@ -9,8 +9,7 @@ use crate::parser::Declaration;
 use crate::selector::{matches_complex, PseudoElement};
 use crate::values::{reset_grid_properties, ComputedStyle};
 use crate::vars::{resolve_vars, CustomProps};
-use mason_core::style::arena::STYLE_BUFFER_SIZE;
-use mason_core::style::{StateKeys, StyleKeys};
+use mason_core::style::StateKeys;
 use mason_core::{Id as MasonNodeId, Mason};
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
@@ -117,26 +116,13 @@ impl CssEngine {
                     m.with_style_mut(mid, |style| {
                         // 1. Capture pristine baseline snapshot before the very first CSS write.
                         if captured_baseline.is_none() {
-                            let cur = style.data();
-                            let rc_off = StyleKeys::REF_COUNT as usize;
                             let shared = match default_baseline {
-                                Some(def)
-                                    if cur[..rc_off] == def[..rc_off]
-                                        && cur[rc_off + 4..] == def[rc_off + 4..] =>
-                                {
+                                Some(def) if style.matches_snapshot_without_refcount(def) => {
                                     Arc::clone(def)
                                 }
-                                Some(_) => {
-                                    let mut snap = [0u8; STYLE_BUFFER_SIZE];
-                                    snap.copy_from_slice(cur);
-                                    snap[rc_off..rc_off + 4].fill(0);
-                                    Arc::new(snap)
-                                }
+                                Some(_) => Arc::new(style.snapshot_without_refcount()),
                                 None => {
-                                    let mut snap = [0u8; STYLE_BUFFER_SIZE];
-                                    snap.copy_from_slice(cur);
-                                    snap[rc_off..rc_off + 4].fill(0);
-                                    let arc = Arc::new(snap);
+                                    let arc = Arc::new(style.snapshot_without_refcount());
                                     *default_baseline = Some(Arc::clone(&arc));
                                     arc
                                 }
@@ -147,13 +133,7 @@ impl CssEngine {
                         // 2. Restore baseline before re-applying so removed rules/pseudos never leave stale bytes.
                         if has_written {
                             if let Some(base) = captured_baseline.as_deref() {
-                                style.prepare_mut();
-                                let rc_off = StyleKeys::REF_COUNT as usize;
-                                let mut saved_rc = [0u8; 4];
-                                saved_rc.copy_from_slice(&style.data()[rc_off..rc_off + 4]);
-                                let dst = style.data_mut();
-                                dst.copy_from_slice(base);
-                                dst[rc_off..rc_off + 4].copy_from_slice(&saved_rc);
+                                style.reset_from_snapshot(base);
                             }
                             if had_grid {
                                 reset_grid_properties(style);
@@ -302,63 +282,19 @@ impl CssEngine {
         // 3. Separate custom property overrides (`--*`) and deduplicate standard properties
         //    while preserving exact ascending cascade order for shorthand/longhand resolution.
         let mut custom_overrides: SmallVec<[(String, String); 4]> = SmallVec::new();
-        let mut winning_rev: SmallVec<[(&str, &str); 16]> = SmallVec::new();
-
-        if matched.len() == 1 {
-            let decl = matched[0].7;
+        for &(_, _, _, _, _, _, _, decl) in &matched {
             if decl.is_custom {
                 custom_overrides.push((decl.property.clone(), decl.value.clone()));
-            } else {
-                winning_rev.push((decl.property.as_str(), decl.value.as_str()));
             }
-        } else if matched.len() <= 8 {
-            for &(_, _, _, _, _, _, _, decl) in &matched {
-                if decl.is_custom {
-                    custom_overrides.push((decl.property.clone(), decl.value.clone()));
-                }
-            }
-            for &(_, _, _, _, _, _, _, decl) in matched.iter().rev() {
-                if !decl.is_custom
-                    && !winning_rev.iter().any(|&(p, _)| p == decl.property.as_str())
-                {
-                    winning_rev.push((decl.property.as_str(), decl.value.as_str()));
-                }
-            }
-            winning_rev.reverse();
-        } else {
-            for &(_, _, _, _, _, _, _, decl) in &matched {
-                if decl.is_custom {
-                    custom_overrides.push((decl.property.clone(), decl.value.clone()));
-                }
-            }
-            let mut seen: FxHashSet<&str> = FxHashSet::default();
-            for &(_, _, _, _, _, _, _, decl) in matched.iter().rev() {
-                if !decl.is_custom && seen.insert(decl.property.as_str()) {
-                    winning_rev.push((decl.property.as_str(), decl.value.as_str()));
-                }
-            }
-            winning_rev.reverse();
         }
+        let winning = deduplicate_winning(matched.iter().rev().map(|m| m.7));
 
         // 4. Inherit `--*` custom properties (zero allocation when element declares none).
         let vars = CustomProps::inherit_with(parent_vars, custom_overrides.into_iter());
 
         // 5. Resolve `var(--name, fallback)` on winning declarations in cascade order.
         let mut computed = ComputedStyle::with_inherited(parent_font_size, parent_color);
-        if !winning_rev.is_empty() {
-            computed.properties.reserve(winning_rev.len());
-            computed.ordered_declarations.reserve(winning_rev.len());
-            for (prop, raw_val) in winning_rev {
-                let resolved = resolve_vars(raw_val, &vars);
-                let trimmed = resolved.trim();
-                if !trimmed.is_empty() {
-                    let k = prop.to_string();
-                    let v = trimmed.to_string();
-                    computed.properties.insert(k.clone(), v.clone());
-                    computed.ordered_declarations.push((k, v));
-                }
-            }
-        }
+        populate_computed_declarations(&mut computed, &winning, &vars);
 
         Some((vars, computed, mason_id))
     }
@@ -400,27 +336,10 @@ impl CssEngine {
         }
         matched.sort_unstable_by_key(|&(imp, lk, spec, so, ro, di, _)| (imp, lk, spec, so, ro, di));
 
-        let mut seen: FxHashSet<&str> = FxHashSet::default();
-        let mut winning_rev: SmallVec<[(&str, &str); 16]> = SmallVec::new();
-        for &(_, _, _, _, _, _, decl) in matched.iter().rev() {
-            if !decl.is_custom && seen.insert(decl.property.as_str()) {
-                winning_rev.push((decl.property.as_str(), decl.value.as_str()));
-            }
-        }
-        winning_rev.reverse();
-
+        let winning = deduplicate_winning(matched.iter().rev().map(|m| m.6));
         let mut computed =
             ComputedStyle::with_inherited(node.computed.font_size, node.computed.color);
-        for (prop, raw_val) in winning_rev {
-            let resolved = resolve_vars(raw_val, &node.custom_props);
-            let trimmed = resolved.trim();
-            if !trimmed.is_empty() {
-                let k = prop.to_string();
-                let v = trimmed.to_string();
-                computed.properties.insert(k.clone(), v.clone());
-                computed.ordered_declarations.push((k, v));
-            }
-        }
+        populate_computed_declarations(&mut computed, &winning, &node.custom_props);
         computed.apply_to_mason_style_with_viewport(
             None,
             (self.viewport_width, self.viewport_height),
@@ -428,5 +347,49 @@ impl CssEngine {
             self.device_scale,
         );
         Some(computed)
+    }
+}
+
+fn deduplicate_winning<'a>(
+    rev_decls: impl ExactSizeIterator<Item = &'a Declaration>,
+) -> SmallVec<[(&'a str, &'a str); 16]> {
+    let mut winning: SmallVec<[(&'a str, &'a str); 16]> = SmallVec::new();
+    if rev_decls.len() <= 8 {
+        for decl in rev_decls {
+            if !decl.is_custom && !winning.iter().any(|&(p, _)| p == decl.property.as_str()) {
+                winning.push((decl.property.as_str(), decl.value.as_str()));
+            }
+        }
+    } else {
+        let mut seen: FxHashSet<&'a str> = FxHashSet::default();
+        for decl in rev_decls {
+            if !decl.is_custom && seen.insert(decl.property.as_str()) {
+                winning.push((decl.property.as_str(), decl.value.as_str()));
+            }
+        }
+    }
+    winning.reverse();
+    winning
+}
+
+fn populate_computed_declarations(
+    computed: &mut ComputedStyle,
+    winning: &[(&str, &str)],
+    vars: &CustomProps,
+) {
+    if winning.is_empty() {
+        return;
+    }
+    computed.properties.reserve(winning.len());
+    computed.ordered_declarations.reserve(winning.len());
+    for &(prop, raw_val) in winning {
+        let resolved = resolve_vars(raw_val, vars);
+        let trimmed = resolved.trim();
+        if !trimmed.is_empty() {
+            let k = prop.to_string();
+            let v = trimmed.to_string();
+            computed.properties.insert(k.clone(), v.clone());
+            computed.ordered_declarations.push((k, v));
+        }
     }
 }

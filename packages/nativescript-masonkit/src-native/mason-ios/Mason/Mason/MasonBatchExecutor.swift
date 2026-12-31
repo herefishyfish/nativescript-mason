@@ -153,7 +153,11 @@ public class MasonBatchExecutor: NSObject {
     stringsPtr: UnsafeRawPointer?,
     stringsLength: Int
   ) -> Int32 {
-    guard commandsLength >= Self.headerLen, let cmdBase = commandsPtr else { return -1 }
+    guard commandsLength >= Self.headerLen,
+          (commandsLength & 3) == 0,
+          stringsLength >= 0,
+          let cmdBase = commandsPtr
+    else { return -1 }
     if stringsLength > 0 && stringsPtr == nil { return -1 }
 
     let magic = readU32(cmdBase, 0)
@@ -202,7 +206,9 @@ public class MasonBatchExecutor: NSObject {
         let byteLen = Int(readU16(cmdBase, pos + 10))
         let padded = (byteLen + 3) & ~3
         guard pos + 12 + padded <= commandsLength else { return -2 }
-        guard styleOffset + byteLen <= StyleKeys.STYLE_BUFFER_SIZE else { return -3 }
+        let styleEnd = styleOffset + byteLen
+        let overlapsRefCount = byteLen > 0 && styleOffset < StyleKeys.REF_COUNT + 4 && styleEnd > StyleKeys.REF_COUNT
+        guard styleEnd <= StyleKeys.STYLE_BUFFER_SIZE && !overlapsRefCount else { return -3 }
         let payloadPtr = cmdBase.advanced(by: pos + 12)
         pos += 12 + padded
         opWriteStyleBytes(nodeId: nodeId, styleOffset: styleOffset, bytes: payloadPtr, byteLen: byteLen)
@@ -218,24 +224,24 @@ public class MasonBatchExecutor: NSObject {
 
       case Self.opApplyCssDecls:
         guard pos + 16 <= commandsLength else { return -2 }
-        let strOffset = Int(readU32(cmdBase, pos + 8))
-        let strLen = Int(readU32(cmdBase, pos + 12))
+        let strOffset = readU32(cmdBase, pos + 8)
+        let strLen = readU32(cmdBase, pos + 12)
         pos += 16
         guard let decls = resolveString(stringsPtr, stringsLength, offset: strOffset, length: strLen) else { return -4 }
         opApplyCssDecls(nodeId: nodeId, decls: decls)
 
       case Self.opSetText:
         guard pos + 16 <= commandsLength else { return -2 }
-        let strOffset = Int(readU32(cmdBase, pos + 8))
-        let strLen = Int(readU32(cmdBase, pos + 12))
+        let strOffset = readU32(cmdBase, pos + 8)
+        let strLen = readU32(cmdBase, pos + 12)
         pos += 16
         guard let text = resolveString(stringsPtr, stringsLength, offset: strOffset, length: strLen) else { return -4 }
         opSetText(nodeId: nodeId, text: text)
 
       case Self.opSetImageSrc:
         guard pos + 16 <= commandsLength else { return -2 }
-        let strOffset = Int(readU32(cmdBase, pos + 8))
-        let strLen = Int(readU32(cmdBase, pos + 12))
+        let strOffset = readU32(cmdBase, pos + 8)
+        let strLen = readU32(cmdBase, pos + 12)
         pos += 16
         guard let src = resolveString(stringsPtr, stringsLength, offset: strOffset, length: strLen) else { return -4 }
         opSetImageSrc(nodeId: nodeId, src: src)
@@ -258,8 +264,8 @@ public class MasonBatchExecutor: NSObject {
         guard pos + 20 <= commandsLength else { return -2 }
         let propId = readU16(cmdBase, pos + 8)
         let intVal = readU16(cmdBase, pos + 10)
-        let strOffset = Int(readU32(cmdBase, pos + 12))
-        let strLen = Int(readU32(cmdBase, pos + 16))
+        let strOffset = readU32(cmdBase, pos + 12)
+        let strLen = readU32(cmdBase, pos + 16)
         pos += 20
         guard let strVal = resolveString(stringsPtr, stringsLength, offset: strOffset, length: strLen) else { return -4 }
         opSetInputProp(nodeId: nodeId, propId: propId, intVal: intVal, strVal: strVal)
@@ -287,8 +293,8 @@ public class MasonBatchExecutor: NSObject {
       case Self.opSetAria:
         guard pos + 20 <= commandsLength else { return -2 }
         let propId = readU16(cmdBase, pos + 8)
-        let strOffset = Int(readU32(cmdBase, pos + 12))
-        let strLen = Int(readU32(cmdBase, pos + 16))
+        let strOffset = readU32(cmdBase, pos + 12)
+        let strLen = readU32(cmdBase, pos + 16)
         pos += 20
         guard let value = resolveString(stringsPtr, stringsLength, offset: strOffset, length: strLen) else { return -4 }
         opSetAria(nodeId: nodeId, propId: propId, value: value)
@@ -328,18 +334,21 @@ public class MasonBatchExecutor: NSObject {
   private func resolveString(
     _ stringsPtr: UnsafeRawPointer?,
     _ stringsLength: Int,
-    offset: Int,
-    length: Int
+    offset: UInt32,
+    length: UInt32
   ) -> String? {
-    if length == 0 {
-      return offset <= stringsLength ? "" : nil
-    }
-    guard offset >= 0, length >= 0, offset <= stringsLength - length, let ptr = stringsPtr else {
-      return nil
-    }
+    guard stringsLength >= 0,
+          let off = Int(exactly: offset),
+          let len = Int(exactly: length),
+          off >= 0, len >= 0,
+          off <= stringsLength,
+          len <= stringsLength - off
+    else { return nil }
+    if len == 0 { return "" }
+    guard let ptr = stringsPtr else { return nil }
     let bytes = UnsafeBufferPointer(
-      start: ptr.advanced(by: offset).assumingMemoryBound(to: UInt8.self),
-      count: length
+      start: ptr.advanced(by: off).assumingMemoryBound(to: UInt8.self),
+      count: len
     )
     return String(bytes: bytes, encoding: .utf8)
   }
@@ -496,6 +505,10 @@ public class MasonBatchExecutor: NSObject {
       textView.textContent = text
     } else if let button = elements[nodeId] as? Button {
       button.textContent = text
+    } else if let input = elements[nodeId] as? MasonInput {
+      input.value = text
+    } else if let textArea = elements[nodeId] as? MasonTextArea {
+      textArea.value = text
     }
   }
 
@@ -525,6 +538,7 @@ public class MasonBatchExecutor: NSObject {
   }
 
   private func opSetInputProp(nodeId: UInt32, propId: UInt16, intVal: UInt16, strVal: String) {
+    let maxLen = intVal == 0xFFFF ? -1 : Int(intVal)
     if let input = elements[nodeId] as? MasonInput {
       switch propId {
       case 1: input.value = strVal
@@ -533,7 +547,7 @@ public class MasonBatchExecutor: NSObject {
       case 4: input.readOnly = (intVal != 0)
       case 5: input.type = (intVal != 0) ? .Password : .Text
       case 6: break
-      case 7: input.maxLength = Int(intVal)
+      case 7: input.maxLength = maxLen
       case 8: input.checked = (intVal != 0)
       case 9: setViewFocus(input, focused: intVal != 0)
       default: break
@@ -544,7 +558,7 @@ public class MasonBatchExecutor: NSObject {
       case 2: textArea.placeholder = strVal
       case 3: textArea.disabled = (intVal != 0)
       case 4: textArea.readOnly = (intVal != 0)
-      case 7: textArea.maxLength = Int(intVal)
+      case 7: textArea.maxLength = maxLen
       case 9: setViewFocus(textArea, focused: intVal != 0)
       default: break
       }
@@ -636,26 +650,35 @@ public class MasonBatchExecutor: NSObject {
   private func opSetAria(nodeId: UInt32, propId: UInt16, value: String) {
     guard let view = views[nodeId] else { return }
 #if canImport(UIKit)
+    let roleTraits: UIAccessibilityTraits = [.button, .link, .header, .image, .staticText]
     switch propId {
     case 1: // aria-label
       view.isAccessibilityElement = !value.isEmpty
       view.accessibilityLabel = value.isEmpty ? nil : value
-    case 2: // role
-      switch value.lowercased() {
-      case "button": view.accessibilityTraits = .button
-      case "link": view.accessibilityTraits = .link
-      case "heading", "header": view.accessibilityTraits = .header
-      case "img", "image": view.accessibilityTraits = .image
-      case "text", "statictext": view.accessibilityTraits = .staticText
-      case "none", "presentation": view.accessibilityTraits = .none
+    case 2: // role (preserve orthogonal traits like .notEnabled / .selected)
+      let lowered = value.lowercased()
+      switch lowered {
+      case "button":
+        view.accessibilityTraits.subtract(roleTraits)
+        view.accessibilityTraits.insert(.button)
+      case "link":
+        view.accessibilityTraits.subtract(roleTraits)
+        view.accessibilityTraits.insert(.link)
+      case "heading", "header":
+        view.accessibilityTraits.subtract(roleTraits)
+        view.accessibilityTraits.insert(.header)
+      case "img", "image":
+        view.accessibilityTraits.subtract(roleTraits)
+        view.accessibilityTraits.insert(.image)
+      case "text", "statictext":
+        view.accessibilityTraits.subtract(roleTraits)
+        view.accessibilityTraits.insert(.staticText)
+      case "none", "presentation":
+        view.accessibilityTraits.subtract(roleTraits)
       default: break
       }
-    case 3: // aria-checked
-      if value == "true" || value == "1" {
-        view.accessibilityTraits.insert(.selected)
-      } else {
-        view.accessibilityTraits.remove(.selected)
-      }
+    case 3: // aria-checked (distinct from aria-selected)
+      view.accessibilityValue = value.isEmpty ? nil : value
     case 4: // aria-disabled
       if value == "true" || value == "1" {
         view.accessibilityTraits.insert(.notEnabled)

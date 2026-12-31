@@ -25,28 +25,7 @@ export { setAppFolder } from './app-folder';
 export { frameworkRegistry, readChildNodes, readLinkedList, type MasonFrameworkAdapter, type MasonNodeKind } from './framework-registry';
 export { hasTextRun } from './text-runs';
 export { registerAppFontsDirectory } from './fonts';
-export {
-  configureMasonHost,
-  getMasonHost,
-  resetMasonHost,
-  MASON_BATCH_MAGIC,
-  MASON_BATCH_VERSION,
-  MASON_BATCH_HEADER_SIZE,
-  MasonBatchOpcode,
-  MasonBatchNodeKind,
-  MasonBatchNodeFlag,
-  MasonBatchScrollFlag,
-  MasonBatchScrollExtra,
-  MasonBatchInputProp,
-  MasonBatchEventMask,
-  MasonBatchEncoder,
-  decodeMasonBatch,
-  type MasonColor,
-  type MasonHost,
-  type MasonBatchResult,
-  type DecodedBatchCommand,
-  type DecodedMasonBatch,
-} from '@triniwiz/mason-core';
+export * from './core-exports';
 
 export type BoxShadowRenderMode = 'auto' | 'render-node' | 'software';
 

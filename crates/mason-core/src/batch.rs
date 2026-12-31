@@ -6,6 +6,7 @@
 //!   4-byte-padded payload.
 
 use crate::style::arena::STYLE_BUFFER_SIZE;
+use crate::style::StyleKeys;
 use std::fmt;
 
 /// Magic header for `MASON_BATCH_PROTOCOL` (`"MBAT"` = `0x4D424154`).
@@ -159,19 +160,6 @@ impl MasonBatchAriaProp {
         }
     }
 }
-
-pub const ARIA_PROP_LABEL: u16 = MasonBatchAriaProp::Label as u16;
-pub const ARIA_PROP_ROLE: u16 = MasonBatchAriaProp::Role as u16;
-pub const ARIA_PROP_CHECKED: u16 = MasonBatchAriaProp::Checked as u16;
-pub const ARIA_PROP_DISABLED: u16 = MasonBatchAriaProp::Disabled as u16;
-pub const ARIA_PROP_EXPANDED: u16 = MasonBatchAriaProp::Expanded as u16;
-pub const ARIA_PROP_HIDDEN: u16 = MasonBatchAriaProp::Hidden as u16;
-pub const ARIA_PROP_SELECTED: u16 = MasonBatchAriaProp::Selected as u16;
-pub const ARIA_PROP_LIVE: u16 = MasonBatchAriaProp::Live as u16;
-pub const ARIA_PROP_VALUE_MIN: u16 = MasonBatchAriaProp::ValueMin as u16;
-pub const ARIA_PROP_VALUE_MAX: u16 = MasonBatchAriaProp::ValueMax as u16;
-pub const ARIA_PROP_VALUE_NOW: u16 = MasonBatchAriaProp::ValueNow as u16;
-pub const ARIA_PROP_VALUE_TEXT: u16 = MasonBatchAriaProp::ValueText as u16;
 
 /// Decode/validation error returned by [`BatchIter`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -449,6 +437,13 @@ impl<'a> BatchIter<'a> {
         })
     }
 
+    #[inline]
+    fn resolve_str_at(&self, base: usize, off_pos: usize) -> Result<&'a str, BatchError> {
+        let str_offset = read_u32(self.cmds, base + off_pos);
+        let str_len = read_u32(self.cmds, base + off_pos + 4);
+        self.resolve_str(str_offset, str_len, base)
+    }
+
     fn decode_next(&mut self) -> Result<BatchCmd<'a>, BatchError> {
         let base = self.pos;
         if base + MASON_BATCH_RECORD_HEADER_LEN > self.cmds.len() {
@@ -466,42 +461,42 @@ impl<'a> BatchIter<'a> {
             }
         };
 
-        let cmd = match opcode {
+        let (cmd, record_len) = match opcode {
             OP_CREATE_NODE => {
                 require(12)?;
-                let kind = self.cmds[base + 8];
-                let subkind = self.cmds[base + 9];
-                let node_flags = read_u16(self.cmds, base + 10);
-                self.pos = base + 12;
-                BatchCmd::CreateNode {
-                    node_id,
-                    flags,
-                    extra,
-                    kind,
-                    subkind,
-                    node_flags,
-                }
+                (
+                    BatchCmd::CreateNode {
+                        node_id,
+                        flags,
+                        extra,
+                        kind: self.cmds[base + 8],
+                        subkind: self.cmds[base + 9],
+                        node_flags: read_u16(self.cmds, base + 10),
+                    },
+                    12,
+                )
             }
-            OP_DESTROY_NODE => {
-                self.pos = base + 8;
-                BatchCmd::DestroyNode { node_id }
-            }
+            OP_DESTROY_NODE => (BatchCmd::DestroyNode { node_id }, 8),
             OP_INSERT_CHILD => {
                 require(16)?;
-                let child_id = read_u32(self.cmds, base + 8);
-                let index = read_i32(self.cmds, base + 12);
-                self.pos = base + 16;
-                BatchCmd::InsertChild {
-                    node_id,
-                    child_id,
-                    index,
-                }
+                (
+                    BatchCmd::InsertChild {
+                        node_id,
+                        child_id: read_u32(self.cmds, base + 8),
+                        index: read_i32(self.cmds, base + 12),
+                    },
+                    16,
+                )
             }
             OP_REMOVE_CHILD => {
                 require(12)?;
-                let child_id = read_u32(self.cmds, base + 8);
-                self.pos = base + 12;
-                BatchCmd::RemoveChild { node_id, child_id }
+                (
+                    BatchCmd::RemoveChild {
+                        node_id,
+                        child_id: read_u32(self.cmds, base + 8),
+                    },
+                    12,
+                )
             }
             OP_WRITE_STYLE_BYTES => {
                 require(12)?;
@@ -509,7 +504,11 @@ impl<'a> BatchIter<'a> {
                 let byte_len = read_u16(self.cmds, base + 10);
                 let padded = align4(byte_len as usize);
                 require(12 + padded)?;
-                if (style_offset as usize) + (byte_len as usize) > STYLE_BUFFER_SIZE {
+                let start = style_offset as usize;
+                let end = start + byte_len as usize;
+                let rc_start = StyleKeys::REF_COUNT as usize;
+                let rc_end = rc_start + 4;
+                if end > STYLE_BUFFER_SIZE || (byte_len > 0 && start < rc_end && end > rc_start) {
                     return Err(BatchError::StyleOutOfBounds {
                         style_offset,
                         byte_len,
@@ -517,127 +516,99 @@ impl<'a> BatchIter<'a> {
                     });
                 }
                 let bytes = &self.cmds[base + 12..base + 12 + byte_len as usize];
-                self.pos = base + 12 + padded;
-                BatchCmd::WriteStyleBytes {
-                    node_id,
-                    style_offset,
-                    bytes,
-                }
+                (
+                    BatchCmd::WriteStyleBytes {
+                        node_id,
+                        style_offset,
+                        bytes,
+                    },
+                    12 + padded,
+                )
             }
             OP_COMMIT_STYLE => {
                 require(24)?;
-                let state_low_lo = read_u32(self.cmds, base + 8);
-                let state_low_hi = read_u32(self.cmds, base + 12);
-                let state_high_lo = read_u32(self.cmds, base + 16);
-                let state_high_hi = read_u32(self.cmds, base + 20);
-                self.pos = base + 24;
-                BatchCmd::CommitStyle {
-                    node_id,
-                    state_low_lo,
-                    state_low_hi,
-                    state_high_lo,
-                    state_high_hi,
-                }
+                (
+                    BatchCmd::CommitStyle {
+                        node_id,
+                        state_low_lo: read_u32(self.cmds, base + 8),
+                        state_low_hi: read_u32(self.cmds, base + 12),
+                        state_high_lo: read_u32(self.cmds, base + 16),
+                        state_high_hi: read_u32(self.cmds, base + 20),
+                    },
+                    24,
+                )
             }
             OP_APPLY_CSS_DECLS => {
                 require(16)?;
-                let str_offset = read_u32(self.cmds, base + 8);
-                let str_len = read_u32(self.cmds, base + 12);
-                let decls = self.resolve_str(str_offset, str_len, base)?;
-                self.pos = base + 16;
-                BatchCmd::ApplyCssDecls { node_id, decls }
+                (BatchCmd::ApplyCssDecls { node_id, decls: self.resolve_str_at(base, 8)? }, 16)
             }
             OP_SET_TEXT => {
                 require(16)?;
-                let str_offset = read_u32(self.cmds, base + 8);
-                let str_len = read_u32(self.cmds, base + 12);
-                let text = self.resolve_str(str_offset, str_len, base)?;
-                self.pos = base + 16;
-                BatchCmd::SetText { node_id, text }
+                (BatchCmd::SetText { node_id, text: self.resolve_str_at(base, 8)? }, 16)
             }
             OP_SET_IMAGE_SRC => {
                 require(16)?;
-                let str_offset = read_u32(self.cmds, base + 8);
-                let str_len = read_u32(self.cmds, base + 12);
-                let src = self.resolve_str(str_offset, str_len, base)?;
-                self.pos = base + 16;
-                BatchCmd::SetImageSrc { node_id, src }
+                (BatchCmd::SetImageSrc { node_id, src: self.resolve_str_at(base, 8)? }, 16)
             }
             OP_SET_SCROLL_OPTIONS => {
                 require(20)?;
-                let scroll_flags = read_u32(self.cmds, base + 8);
-                let scroll_x = read_f32(self.cmds, base + 12);
-                let scroll_y = read_f32(self.cmds, base + 16);
-                self.pos = base + 20;
-                BatchCmd::SetScrollOptions {
-                    node_id,
-                    apply_scroll_to: (extra & SCROLL_EXTRA_APPLY_SCROLL_TO) != 0,
-                    scroll_flags,
-                    scroll_x,
-                    scroll_y,
-                }
+                (
+                    BatchCmd::SetScrollOptions {
+                        node_id,
+                        apply_scroll_to: (extra & SCROLL_EXTRA_APPLY_SCROLL_TO) != 0,
+                        scroll_flags: read_u32(self.cmds, base + 8),
+                        scroll_x: read_f32(self.cmds, base + 12),
+                        scroll_y: read_f32(self.cmds, base + 16),
+                    },
+                    20,
+                )
             }
             OP_SET_INPUT_PROP => {
                 require(20)?;
-                let prop_id = read_u16(self.cmds, base + 8);
-                let int_val = read_u16(self.cmds, base + 10);
-                let str_offset = read_u32(self.cmds, base + 12);
-                let str_len = read_u32(self.cmds, base + 16);
-                let str_val = self.resolve_str(str_offset, str_len, base)?;
-                self.pos = base + 20;
-                BatchCmd::SetInputProp {
-                    node_id,
-                    prop_id,
-                    int_val,
-                    str_val,
-                }
+                (
+                    BatchCmd::SetInputProp {
+                        node_id,
+                        prop_id: read_u16(self.cmds, base + 8),
+                        int_val: read_u16(self.cmds, base + 10),
+                        str_val: self.resolve_str_at(base, 12)?,
+                    },
+                    20,
+                )
             }
             OP_SET_EVENT_MASK => {
                 require(12)?;
-                let event_mask = read_u32(self.cmds, base + 8);
-                self.pos = base + 12;
-                BatchCmd::SetEventMask {
-                    node_id,
-                    event_mask,
-                }
+                (BatchCmd::SetEventMask { node_id, event_mask: read_u32(self.cmds, base + 8) }, 12)
             }
             OP_LAYOUT_ROOT => {
                 require(20)?;
-                let avail_width = read_f32(self.cmds, base + 8);
-                let avail_height = read_f32(self.cmds, base + 12);
-                let dpi_scale = read_f32(self.cmds, base + 16);
-                self.pos = base + 20;
-                BatchCmd::LayoutRoot {
-                    node_id,
-                    avail_width,
-                    avail_height,
-                    dpi_scale,
-                }
+                (
+                    BatchCmd::LayoutRoot {
+                        node_id,
+                        avail_width: read_f32(self.cmds, base + 8),
+                        avail_height: read_f32(self.cmds, base + 12),
+                        dpi_scale: read_f32(self.cmds, base + 16),
+                    },
+                    20,
+                )
             }
             OP_SET_PSEUDO_STATE => {
                 require(12)?;
-                let pseudo_mask = read_u16(self.cmds, base + 8);
-                self.pos = base + 12;
-                BatchCmd::SetPseudoState {
-                    node_id,
-                    pseudo_mask,
-                }
+                (BatchCmd::SetPseudoState { node_id, pseudo_mask: read_u16(self.cmds, base + 8) }, 12)
             }
             OP_SET_ARIA => {
                 require(20)?;
-                let prop_id = read_u16(self.cmds, base + 8);
-                let str_offset = read_u32(self.cmds, base + 12);
-                let str_len = read_u32(self.cmds, base + 16);
-                let value = self.resolve_str(str_offset, str_len, base)?;
-                self.pos = base + 20;
-                BatchCmd::SetAria {
-                    node_id,
-                    prop_id,
-                    value,
-                }
+                (
+                    BatchCmd::SetAria {
+                        node_id,
+                        prop_id: read_u16(self.cmds, base + 8),
+                        value: self.resolve_str_at(base, 12)?,
+                    },
+                    20,
+                )
             }
             _ => return Err(BatchError::UnknownOpcode { opcode, offset: base }),
         };
+        self.pos = base + record_len;
         Ok(cmd)
     }
 }
@@ -690,17 +661,30 @@ mod tests {
             }
         }
 
+        fn push_u16(&mut self, v: u16) {
+            self.cmds.extend_from_slice(&v.to_le_bytes());
+        }
+
+        fn push_u32(&mut self, v: u32) {
+            self.cmds.extend_from_slice(&v.to_le_bytes());
+        }
+
+        fn push_f32(&mut self, v: f32) {
+            self.cmds.extend_from_slice(&v.to_le_bytes());
+        }
+
         fn push_header(&mut self, opcode: u8, flags: u8, extra: u16, node_id: u32) {
             self.cmds.push(opcode);
             self.cmds.push(flags);
-            self.cmds.extend_from_slice(&extra.to_le_bytes());
-            self.cmds.extend_from_slice(&node_id.to_le_bytes());
+            self.push_u16(extra);
+            self.push_u32(node_id);
         }
 
-        fn push_str(&mut self, s: &str) -> (u32, u32) {
+        fn push_str_ref(&mut self, s: &str) {
             let off = self.strings.len() as u32;
             self.strings.extend_from_slice(s.as_bytes());
-            (off, s.len() as u32)
+            self.push_u32(off);
+            self.push_u32(s.len() as u32);
         }
     }
 
@@ -708,91 +692,63 @@ mod tests {
     fn decodes_all_fifteen_opcodes() {
         let mut b = Builder::new();
 
-        // 0x01 OP_CREATE_NODE
+        // 0x01..0x04 tree ops
         b.push_header(OP_CREATE_NODE, 0, 0, 1);
-        b.cmds.push(BatchNodeKind::Text as u8);
-        b.cmds.push(2);
-        b.cmds.extend_from_slice(&NODE_FLAG_ANONYMOUS.to_le_bytes());
-
-        // 0x02 OP_DESTROY_NODE
+        b.cmds.extend_from_slice(&[BatchNodeKind::Text as u8, 2]);
+        b.push_u16(NODE_FLAG_ANONYMOUS);
         b.push_header(OP_DESTROY_NODE, 0, 0, 99);
-
-        // 0x03 OP_INSERT_CHILD
         b.push_header(OP_INSERT_CHILD, 0, 0, 1);
-        b.cmds.extend_from_slice(&2u32.to_le_bytes());
+        b.push_u32(2);
         b.cmds.extend_from_slice(&(-1i32).to_le_bytes());
-
-        // 0x04 OP_REMOVE_CHILD
         b.push_header(OP_REMOVE_CHILD, 0, 0, 1);
-        b.cmds.extend_from_slice(&2u32.to_le_bytes());
+        b.push_u32(2);
 
         // 0x05 OP_WRITE_STYLE_BYTES (5 bytes -> padded to 8)
         b.push_header(OP_WRITE_STYLE_BYTES, 0, 0, 1);
-        b.cmds.extend_from_slice(&324u16.to_le_bytes());
-        b.cmds.extend_from_slice(&5u16.to_le_bytes());
+        b.push_u16(324);
+        b.push_u16(5);
         b.cmds.extend_from_slice(&[0x11, 0x22, 0x33, 0x44, 0x01, 0, 0, 0]);
 
         // 0x06 OP_COMMIT_STYLE
         b.push_header(OP_COMMIT_STYLE, 0, 0, 1);
-        b.cmds.extend_from_slice(&1u32.to_le_bytes());
-        b.cmds.extend_from_slice(&2u32.to_le_bytes());
-        b.cmds.extend_from_slice(&3u32.to_le_bytes());
-        b.cmds.extend_from_slice(&4u32.to_le_bytes());
+        for w in [1u32, 2, 3, 4] {
+            b.push_u32(w);
+        }
 
-        // 0x07 OP_APPLY_CSS_DECLS
-        let (o, l) = b.push_str("display:flex;gap:8px");
+        // 0x07..0x09 string ops
         b.push_header(OP_APPLY_CSS_DECLS, 0, 0, 1);
-        b.cmds.extend_from_slice(&o.to_le_bytes());
-        b.cmds.extend_from_slice(&l.to_le_bytes());
-
-        // 0x08 OP_SET_TEXT
-        let (o, l) = b.push_str("hello 🚀");
+        b.push_str_ref("display:flex;gap:8px");
         b.push_header(OP_SET_TEXT, 0, 0, 2);
-        b.cmds.extend_from_slice(&o.to_le_bytes());
-        b.cmds.extend_from_slice(&l.to_le_bytes());
-
-        // 0x09 OP_SET_IMAGE_SRC
-        let (o, l) = b.push_str("https://example.com/a.png");
+        b.push_str_ref("hello 🚀");
         b.push_header(OP_SET_IMAGE_SRC, 0, 0, 3);
-        b.cmds.extend_from_slice(&o.to_le_bytes());
-        b.cmds.extend_from_slice(&l.to_le_bytes());
+        b.push_str_ref("https://example.com/a.png");
 
         // 0x0A OP_SET_SCROLL_OPTIONS
         b.push_header(OP_SET_SCROLL_OPTIONS, 0, SCROLL_EXTRA_APPLY_SCROLL_TO, 4);
-        b.cmds.extend_from_slice(&(SCROLL_FLAG_Y | SCROLL_FLAG_SHOW_INDICATOR).to_le_bytes());
-        b.cmds.extend_from_slice(&12.5f32.to_le_bytes());
-        b.cmds.extend_from_slice(&240.0f32.to_le_bytes());
+        b.push_u32(SCROLL_FLAG_Y | SCROLL_FLAG_SHOW_INDICATOR);
+        b.push_f32(12.5);
+        b.push_f32(240.0);
 
         // 0x0B OP_SET_INPUT_PROP
-        let (o, l) = b.push_str("Enter name");
         b.push_header(OP_SET_INPUT_PROP, 0, 0, 5);
-        b.cmds.extend_from_slice(&INPUT_PROP_PLACEHOLDER.to_le_bytes());
-        b.cmds.extend_from_slice(&0u16.to_le_bytes());
-        b.cmds.extend_from_slice(&o.to_le_bytes());
-        b.cmds.extend_from_slice(&l.to_le_bytes());
+        b.push_u16(INPUT_PROP_PLACEHOLDER);
+        b.push_u16(0);
+        b.push_str_ref("Enter name");
 
-        // 0x0C OP_SET_EVENT_MASK
+        // 0x0C..0x0F events, layout, pseudo, aria
         b.push_header(OP_SET_EVENT_MASK, 0, 0, 1);
-        b.cmds.extend_from_slice(&(EVENT_MASK_TAP_CLICK | EVENT_MASK_SCROLL).to_le_bytes());
-
-        // 0x0D OP_LAYOUT_ROOT
+        b.push_u32(EVENT_MASK_TAP_CLICK | EVENT_MASK_SCROLL);
         b.push_header(OP_LAYOUT_ROOT, 0, 0, 1);
-        b.cmds.extend_from_slice(&390.0f32.to_le_bytes());
-        b.cmds.extend_from_slice(&(-1.0f32).to_le_bytes());
-        b.cmds.extend_from_slice(&3.0f32.to_le_bytes());
-
-        // 0x0E OP_SET_PSEUDO_STATE
+        b.push_f32(390.0);
+        b.push_f32(-1.0);
+        b.push_f32(3.0);
         b.push_header(OP_SET_PSEUDO_STATE, 0, 0, 1);
-        b.cmds.extend_from_slice(&0x0005u16.to_le_bytes());
-        b.cmds.extend_from_slice(&0u16.to_le_bytes());
-
-        // 0x0F OP_SET_ARIA
-        let (o, l) = b.push_str("Submit");
+        b.push_u16(0x0005);
+        b.push_u16(0);
         b.push_header(OP_SET_ARIA, 0, 0, 6);
-        b.cmds.extend_from_slice(&1u16.to_le_bytes());
-        b.cmds.extend_from_slice(&0u16.to_le_bytes());
-        b.cmds.extend_from_slice(&o.to_le_bytes());
-        b.cmds.extend_from_slice(&l.to_le_bytes());
+        b.push_u16(1);
+        b.push_u16(0);
+        b.push_str_ref("Submit");
 
         let decoded: Vec<BatchCmd<'_>> = BatchIter::new(&b.cmds, &b.strings)
             .unwrap()
@@ -800,85 +756,21 @@ mod tests {
             .unwrap();
         assert_eq!(decoded.len(), 15);
         assert_eq!(validate_batch(&b.cmds, &b.strings), Ok(15));
-
-        assert_eq!(
-            decoded[0],
-            BatchCmd::CreateNode {
-                node_id: 1,
-                flags: 0,
-                extra: 0,
-                kind: BatchNodeKind::Text as u8,
-                subkind: 2,
-                node_flags: NODE_FLAG_ANONYMOUS,
-            }
-        );
+        assert_eq!(decoded[0], BatchCmd::CreateNode { node_id: 1, flags: 0, extra: 0, kind: BatchNodeKind::Text as u8, subkind: 2, node_flags: NODE_FLAG_ANONYMOUS });
         assert_eq!(decoded[1], BatchCmd::DestroyNode { node_id: 99 });
         assert_eq!(decoded[2], BatchCmd::InsertChild { node_id: 1, child_id: 2, index: -1 });
         assert_eq!(decoded[3], BatchCmd::RemoveChild { node_id: 1, child_id: 2 });
-        assert_eq!(
-            decoded[4],
-            BatchCmd::WriteStyleBytes {
-                node_id: 1,
-                style_offset: 324,
-                bytes: &[0x11, 0x22, 0x33, 0x44, 0x01],
-            }
-        );
-        assert_eq!(
-            decoded[5],
-            BatchCmd::CommitStyle {
-                node_id: 1,
-                state_low_lo: 1,
-                state_low_hi: 2,
-                state_high_lo: 3,
-                state_high_hi: 4,
-            }
-        );
-        assert_eq!(
-            commit_state_halves(1, 2, 3, 4),
-            (1u64 | (2u64 << 32), 3u64 | (4u64 << 32))
-        );
-        assert_eq!(
-            commit_state_u128(1, 2, 3, 4),
-            1u128 | (2u128 << 32) | (3u128 << 64) | (4u128 << 96)
-        );
+        assert_eq!(decoded[4], BatchCmd::WriteStyleBytes { node_id: 1, style_offset: 324, bytes: &[0x11, 0x22, 0x33, 0x44, 0x01] });
+        assert_eq!(decoded[5], BatchCmd::CommitStyle { node_id: 1, state_low_lo: 1, state_low_hi: 2, state_high_lo: 3, state_high_hi: 4 });
+        assert_eq!(commit_state_halves(1, 2, 3, 4), (1u64 | (2u64 << 32), 3u64 | (4u64 << 32)));
+        assert_eq!(commit_state_u128(1, 2, 3, 4), 1u128 | (2u128 << 32) | (3u128 << 64) | (4u128 << 96));
         assert_eq!(decoded[6], BatchCmd::ApplyCssDecls { node_id: 1, decls: "display:flex;gap:8px" });
         assert_eq!(decoded[7], BatchCmd::SetText { node_id: 2, text: "hello 🚀" });
         assert_eq!(decoded[8], BatchCmd::SetImageSrc { node_id: 3, src: "https://example.com/a.png" });
-        assert_eq!(
-            decoded[9],
-            BatchCmd::SetScrollOptions {
-                node_id: 4,
-                apply_scroll_to: true,
-                scroll_flags: SCROLL_FLAG_Y | SCROLL_FLAG_SHOW_INDICATOR,
-                scroll_x: 12.5,
-                scroll_y: 240.0,
-            }
-        );
-        assert_eq!(
-            decoded[10],
-            BatchCmd::SetInputProp {
-                node_id: 5,
-                prop_id: INPUT_PROP_PLACEHOLDER,
-                int_val: 0,
-                str_val: "Enter name",
-            }
-        );
-        assert_eq!(
-            decoded[11],
-            BatchCmd::SetEventMask {
-                node_id: 1,
-                event_mask: EVENT_MASK_TAP_CLICK | EVENT_MASK_SCROLL,
-            }
-        );
-        assert_eq!(
-            decoded[12],
-            BatchCmd::LayoutRoot {
-                node_id: 1,
-                avail_width: 390.0,
-                avail_height: -1.0,
-                dpi_scale: 3.0,
-            }
-        );
+        assert_eq!(decoded[9], BatchCmd::SetScrollOptions { node_id: 4, apply_scroll_to: true, scroll_flags: SCROLL_FLAG_Y | SCROLL_FLAG_SHOW_INDICATOR, scroll_x: 12.5, scroll_y: 240.0 });
+        assert_eq!(decoded[10], BatchCmd::SetInputProp { node_id: 5, prop_id: INPUT_PROP_PLACEHOLDER, int_val: 0, str_val: "Enter name" });
+        assert_eq!(decoded[11], BatchCmd::SetEventMask { node_id: 1, event_mask: EVENT_MASK_TAP_CLICK | EVENT_MASK_SCROLL });
+        assert_eq!(decoded[12], BatchCmd::LayoutRoot { node_id: 1, avail_width: 390.0, avail_height: -1.0, dpi_scale: 3.0 });
         assert_eq!(decoded[13], BatchCmd::SetPseudoState { node_id: 1, pseudo_mask: 0x0005 });
         assert_eq!(decoded[14], BatchCmd::SetAria { node_id: 6, prop_id: MasonBatchAriaProp::Label as u16, value: "Submit" });
     }
@@ -951,5 +843,32 @@ mod tests {
         b.push_header(0x7F, 0, 0, 1);
         let err = validate_batch(&b.cmds, &[]).unwrap_err();
         assert_eq!(err, BatchError::UnknownOpcode { opcode: 0x7F, offset: 8 });
+    }
+
+    #[test]
+    fn rejects_style_writes_overlapping_ref_count() {
+        let rc = StyleKeys::REF_COUNT as u16;
+        for (off, len) in [(rc, 4u16), (rc - 2, 4), (rc + 2, 4), (rc - 4, 12), (rc + 3, 1)] {
+            let mut b = Builder::new();
+            b.push_header(OP_WRITE_STYLE_BYTES, 0, 0, 1);
+            b.cmds.extend_from_slice(&off.to_le_bytes());
+            b.cmds.extend_from_slice(&len.to_le_bytes());
+            b.cmds.extend(std::iter::repeat_n(0u8, align4(len as usize)));
+            let err = validate_batch(&b.cmds, &[]).unwrap_err();
+            assert_eq!(
+                err,
+                BatchError::StyleOutOfBounds { style_offset: off, byte_len: len, offset: 8 },
+                "expected REF_COUNT overlap rejection for {off}..+{len}"
+            );
+        }
+        // Adjacent non-overlapping writes before and after REF_COUNT must succeed.
+        for (off, len) in [(rc - 4, 4u16), (rc + 4, 4)] {
+            let mut b = Builder::new();
+            b.push_header(OP_WRITE_STYLE_BYTES, 0, 0, 1);
+            b.cmds.extend_from_slice(&off.to_le_bytes());
+            b.cmds.extend_from_slice(&len.to_le_bytes());
+            b.cmds.extend_from_slice(&[0u8; 4]);
+            assert_eq!(validate_batch(&b.cmds, &[]), Ok(1));
+        }
     }
 }

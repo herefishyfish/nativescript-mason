@@ -1,3 +1,4 @@
+import { IS_ANDROID, IS_APPLE, IS_HARMONYOS, IS_LINUX, IS_WINDOWS } from './platform';
 import { getMasonHost } from './host';
 import { eventType_, native_ } from './symbols';
 
@@ -27,15 +28,15 @@ export class Event {
   [eventType_]: string | undefined;
 
   get bubbles() {
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return this[native_]?.getBubbles();
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this[native_]?.bubbles;
     }
 
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       return this[native_]?.Bubbles ?? false;
     }
 
@@ -43,15 +44,15 @@ export class Event {
   }
 
   get cancelable() {
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return this[native_]?.getCancelable();
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this[native_]?.cancelable;
     }
 
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       return this[native_]?.Cancelable ?? false;
     }
 
@@ -59,15 +60,15 @@ export class Event {
   }
 
   get isComposing() {
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return this[native_]?.isComposing();
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this[native_]?.isComposing;
     }
 
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       return this[native_]?.IsComposing ?? false;
     }
 
@@ -75,15 +76,15 @@ export class Event {
   }
 
   get timeStamp() {
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return this[native_]?.getTimeStamp();
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this[native_]?.timeStamp;
     }
 
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       return this[native_]?.TimeStamp ?? 0;
     }
 
@@ -91,15 +92,15 @@ export class Event {
   }
 
   get defaultPrevented() {
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return this[native_]?.getDefaultPrevented();
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this[native_]?.defaultPrevented;
     }
 
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       return this[native_]?.DefaultPrevented ?? false;
     }
 
@@ -107,15 +108,15 @@ export class Event {
   }
 
   get propagationStopped() {
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return this[native_]?.getPropagationStopped();
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this[native_]?.propagationStopped;
     }
 
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       return this[native_]?.PropagationStopped ?? false;
     }
 
@@ -123,15 +124,15 @@ export class Event {
   }
 
   get immediatePropagationStopped() {
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return this[native_]?.getImmediatePropagationStopped();
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this[native_]?.immediatePropagationStopped;
     }
 
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       return this[native_]?.ImmediatePropagationStopped ?? false;
     }
 
@@ -146,43 +147,43 @@ export class Event {
   }
 
   stopImmediatePropagation(): void {
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return this[native_]?.stopImmediatePropagation();
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this[native_]?.stopImmediatePropagation();
     }
 
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       return this[native_]?.StopImmediatePropagation();
     }
   }
 
   stopPropagation(): void {
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return this[native_]?.stopPropagation();
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this[native_]?.stopPropagation();
     }
 
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       return this[native_]?.StopPropagation();
     }
   }
 
   preventDefault(): void {
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return this[native_]?.preventDefault();
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this[native_]?.preventDefault();
     }
 
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       return this[native_]?.PreventDefault();
     }
   }
@@ -197,10 +198,10 @@ export class Event {
     if (override !== undefined) {
       return override;
     }
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return this[native_]?.getType();
     }
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       return this[native_]?.Type;
     }
     return this[native_]?.type;
@@ -222,7 +223,7 @@ export class Event {
   get target(): any {
     // The element the event started at, which differs from currentTarget once it bubbles.
     const nativeEvent = this[native_];
-    const nativeTarget = __ANDROID__ ? nativeEvent?.getTarget?.() : __APPLE__ ? nativeEvent?.target : __WINDOWS__ || __LINUX__ || __HARMONYOS__ ? nativeEvent?.Target : null;
+    const nativeTarget = IS_ANDROID ? nativeEvent?.getTarget?.() : IS_APPLE ? nativeEvent?.target : IS_WINDOWS || IS_LINUX || IS_HARMONYOS ? nativeEvent?.Target : null;
     const current = (this as any)['_target'];
     if (nativeTarget && nativeTarget !== defaultNativeViewFor(current)) {
       const found = defaultResolveNativeOwner(nativeTarget) ?? defaultFindOwnerForNativeView(current, nativeTarget);
@@ -249,7 +250,7 @@ export class Event {
 
 export class InputEvent extends Event {
   get data() {
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       if (this[native_] instanceof org.nativescript.mason.masonkit.events.FileInputEvent) {
         const data = this[native_]?.getRawData();
         if (!data) {
@@ -265,7 +266,7 @@ export class InputEvent extends Event {
       return this[native_]?.getData();
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       if (this[native_] instanceof MasonFileInputEvent) {
         const data = this[native_]?.rawData;
         if (!data) {
@@ -283,7 +284,7 @@ export class InputEvent extends Event {
       return this[native_]?.data;
     }
 
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       const files = this[native_]?.Files;
       if (Array.isArray(files)) return files;
       if (files) {
@@ -302,15 +303,15 @@ export class InputEvent extends Event {
   }
 
   get inputType() {
-    if (__ANDROID__) {
+    if (IS_ANDROID) {
       return this[native_]?.getInputType();
     }
 
-    if (__APPLE__) {
+    if (IS_APPLE) {
       return this[native_]?.inputType;
     }
 
-    if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) {
+    if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) {
       return this[native_]?.InputType ?? '';
     }
 
@@ -321,7 +322,7 @@ export class InputEvent extends Event {
 export class CompositionEvent extends Event {
   get data(): string {
     const native = this[native_];
-    return (__ANDROID__ ? native?.getData() : (native?.Data ?? native?.data)) ?? '';
+    return (IS_ANDROID ? native?.getData() : (native?.Data ?? native?.data)) ?? '';
   }
 }
 
@@ -367,9 +368,9 @@ export class KeyboardEvent extends Event {
 function pointerField(event: Event, name: string, androidGetter: string, pascal: string): any {
   const native = event[native_];
   if (!native) return undefined;
-  if (__ANDROID__) return native[androidGetter]?.();
-  if (__APPLE__) return native[name];
-  if (__WINDOWS__ || __LINUX__ || __HARMONYOS__) return native[pascal];
+  if (IS_ANDROID) return native[androidGetter]?.();
+  if (IS_APPLE) return native[name];
+  if (IS_WINDOWS || IS_LINUX || IS_HARMONYOS) return native[pascal];
   return undefined;
 }
 

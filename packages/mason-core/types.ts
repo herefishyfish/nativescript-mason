@@ -3,10 +3,11 @@ import { cssUnits } from './units';
 export type Dip = number;
 export type LengthDipUnit = { readonly value: number; readonly unit: 'dip' };
 export type LengthPxUnit = { readonly value: number; readonly unit: 'px' };
+export type LengthDppxUnit = { readonly value: number; readonly unit: 'dppx' };
 export type LengthPercentUnit = { readonly value: number; readonly unit: '%' };
-export type LengthType = 'auto' | Dip | LengthDipUnit | LengthPxUnit | LengthPercentUnit | string;
+export type LengthType = 'auto' | Dip | LengthDipUnit | LengthPxUnit | LengthDppxUnit | LengthPercentUnit | string;
 
-export type Length = Dip | LengthDipUnit | LengthPxUnit | LengthPercentUnit | `${number}px` | `${number}%` | `${number}dip` | `${number}dppx`;
+export type Length = Dip | LengthDipUnit | LengthPxUnit | LengthDppxUnit | LengthPercentUnit | `${number}px` | `${number}%` | `${number}dip` | `${number}dppx`;
 export type LengthAuto = Length | 'auto';
 export type ListStyleType = 'none' | 'custom' | 'disc' | 'circle' | 'square' | 'decimal' | 'decimal-leading-zero' | 'lower-alpha' | 'lower-latin' | 'upper-alpha' | 'upper-latin' | 'lower-roman' | 'upper-roman' | 'lower-greek';
 export type SizeLimit = LengthAuto | 'min-content' | 'max-content' | 'fit-content' | `fit-content(${string})` | 'stretch';
@@ -82,44 +83,50 @@ export function lengthToString(length: any): string {
   return val + length.unit;
 }
 
-/** Pure CSS length parser (px, dip, rem, auto, numbers). */
+const STRICT_NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
+
+function parseStrictFinite(raw: string, original: unknown): number {
+  const trimmed = raw.trim();
+  if (!STRICT_NUMBER_RE.test(trimmed)) throw new Error(`Invalid value: ${original}`);
+  const value = Number(trimmed);
+  if (!Number.isFinite(value)) throw new Error(`Invalid value: ${original}`);
+  return value;
+}
+
+/** Pure CSS length parser (dppx, px, dip, rem, auto, numbers). */
 export function parseLength(fromValue: any): any {
-  if (fromValue == 'auto') return 'auto';
+  if (fromValue === 'auto') return 'auto';
   if (typeof fromValue === 'string') {
-    let stringValue = fromValue.trim();
-    if (stringValue.endsWith('rem')) {
-      const rem = parseFloat(stringValue.substring(0, stringValue.length - 3));
-      if (isNaN(rem) || !isFinite(rem)) throw new Error(`Invalid value: ${fromValue}`);
+    const stringValue = fromValue.trim();
+    const lower = stringValue.toLowerCase();
+    if (lower.endsWith('dppx')) {
+      const value = parseStrictFinite(stringValue.slice(0, -4), fromValue);
+      return { unit: 'dppx', value };
+    }
+    if (lower.endsWith('rem')) {
+      const rem = parseStrictFinite(stringValue.slice(0, -3), fromValue);
       return rem * cssUnits.rootFontSize;
     }
-    if (stringValue.indexOf('px') !== -1) {
-      stringValue = stringValue.replace('px', '').trim();
-      const value = parseFloat(stringValue);
-      if (isNaN(value) || !isFinite(value)) throw new Error(`Invalid value: ${fromValue}`);
+    if (lower.endsWith('px')) {
+      const value = parseStrictFinite(stringValue.slice(0, -2), fromValue);
       return { unit: 'px', value };
     }
-    if (stringValue.indexOf('dip') !== -1) {
-      stringValue = stringValue.replace('dip', '').trim();
-      const value = parseFloat(stringValue);
-      if (isNaN(value) || !isFinite(value)) throw new Error(`Invalid value: ${fromValue}`);
+    if (lower.endsWith('dip')) {
+      const value = parseStrictFinite(stringValue.slice(0, -3), fromValue);
       return { unit: 'dip', value };
     }
-    const value = parseFloat(stringValue);
-    if (isNaN(value) || !isFinite(value)) throw new Error(`Invalid value: ${fromValue}`);
-    return value;
+    return parseStrictFinite(stringValue, fromValue);
   }
   return fromValue;
 }
 
 /** Pure CSS length-or-percentage parser. */
 export function parsePercentLength(fromValue: any): any {
-  if (fromValue == 'auto') return 'auto';
+  if (fromValue === 'auto') return 'auto';
   if (typeof fromValue === 'string') {
     const stringValue = fromValue.trim();
-    const percentIndex = stringValue.indexOf('%');
-    if (percentIndex !== -1) {
-      const value = percentIndex !== stringValue.length - 1 || percentIndex === 0 ? Number.NaN : parseFloat(stringValue.substring(0, stringValue.length - 1).trim()) / 100;
-      if (isNaN(value) || !isFinite(value)) throw new Error(`Invalid value: ${fromValue}`);
+    if (stringValue.endsWith('%')) {
+      const value = parseStrictFinite(stringValue.slice(0, -1), fromValue) / 100;
       return { unit: '%', value };
     }
     return parseLength(stringValue);

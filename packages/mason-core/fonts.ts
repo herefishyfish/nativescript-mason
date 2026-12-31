@@ -1,4 +1,5 @@
 import { getMasonHost } from './host';
+import { IS_ANDROID, IS_APPLE, IS_HARMONYOS, IS_LINUX } from './platform';
 
 let registered = false;
 
@@ -11,7 +12,7 @@ let registered = false;
  * be told where the bundled font files live before it can honour a custom family.
  */
 export function registerAppFontsDirectory(): void {
-  if (!(__ANDROID__ || __LINUX__ || __HARMONYOS__) || registered) {
+  if (!(IS_ANDROID || IS_LINUX || IS_HARMONYOS) || registered) {
     return;
   }
   registered = true;
@@ -23,7 +24,7 @@ export function registerAppFontsDirectory(): void {
       return;
     }
     const dir = host.joinPath(appPath, 'fonts');
-    if (__LINUX__ || __HARMONYOS__) mason_gtk_register_fonts(dir);
+    if (IS_LINUX || IS_HARMONYOS) mason_gtk_register_fonts(dir);
     else org.nativescript.mason.masonkit.AppFonts.setFontsDirectory(dir);
   } catch (e) {
     registered = false;
@@ -78,9 +79,9 @@ export function resolveFontFamily(family: string): string | undefined {
   const cached = availableFamilies.get(key);
   if (cached !== undefined) return cached;
   let found: string | undefined = family;
-  if (__APPLE__) {
+  if (IS_APPLE) {
     found = resolveAppleFontFamily(family, key);
-  } else if (__ANDROID__) {
+  } else if (IS_ANDROID) {
     registerAppFontsDirectory();
     found = org.nativescript.mason.masonkit.AppFonts.resolve(family) != null || !android.graphics.Typeface.create(family, android.graphics.Typeface.NORMAL).equals(android.graphics.Typeface.DEFAULT) ? family : undefined;
   }

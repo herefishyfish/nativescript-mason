@@ -2,7 +2,7 @@ use mason_core::style::arena::STYLE_BUFFER_SIZE;
 use mason_core::style::StyleKeys;
 use mason_core::Mason;
 use mason_css::{
-    eval_calc, parse_color, parse_stylesheet, resolve_vars, CssEngine, CustomProps, PseudoElement,
+    parse_color, parse_stylesheet, resolve_vars, CssEngine, CustomProps, PseudoElement,
     PseudoState,
 };
 use std::path::{Path, PathBuf};
@@ -124,8 +124,6 @@ fn custom_property_inheritance_var_fallbacks_and_calc() {
         "#d4d4d4"
     );
     assert_eq!(resolve_vars("var(--cycle-a, #ff00ff)", &vars), "#ff00ff");
-    assert_eq!(eval_calc("calc(10px + 2em)", 14.0, 16.0), Some((38.0, false)));
-    assert_eq!(eval_calc("calc(50% - 10%)", 14.0, 16.0), Some((0.4, true)));
     assert_eq!(parse_color("#569cd6", None), Some(0xFF56_9CD6));
     assert_eq!(parse_color("#1e1e1ecc", None), Some(0xCC1E_1E1E));
     assert_eq!(parse_color("hsl(120, 100%, 50%)", None), Some(0xFF00_FF00));

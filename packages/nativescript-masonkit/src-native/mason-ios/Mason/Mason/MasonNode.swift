@@ -217,7 +217,7 @@ public class MasonNode: NSObject {
     }
 
     // Iterate children (only layout children, not author children)
-    for child in node.children where child.hasTextDescendant || child.isTextOrFieldNode {
+    for child in node.children where child.hasTextDescendant {
       invalidateDescendantTextViews(child, state)
     }
   }
@@ -254,7 +254,7 @@ public class MasonNode: NSObject {
       return
     }
     node.invalidateDefaultAttributes()
-    for child in node.children where child.hasTextDescendant || child.isTextOrFieldNode {
+    for child in node.children where child.hasTextDescendant {
       invalidateDescendantDefaultAttributes(child)
     }
   }

@@ -38,12 +38,7 @@ open class TextNode(mason: Mason) : Node(mason, 0, NodeType.Text), CharacterData
       field = value
       verbatim = null
       // Invalidate the container when text changes; fixed-size boxes only repaint.
-      val engine = container?.engine ?: return
-      if (engine.hasFixedBoxSize()) {
-        engine.invalidateFixedBoxText()
-      } else {
-        engine.invalidateInlineSegments()
-      }
+      container?.engine?.invalidateInlineSegments()
     }
 
   override var layoutParent: Node?

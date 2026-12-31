@@ -22,7 +22,7 @@ pub use layer::{LayerPath, LayerRegistry, UNLAYERED_RANK};
 pub use media::{parse_media_query_list, MediaEnv, MediaQuery, MediaQueryList, MediaType};
 pub use parser::{
     parse_inline_declarations, parse_stylesheet, Declaration, FontFaceRule, KeyframeStop,
-    KeyframesRule, StyleRule, Stylesheet,
+    KeyframesRule, LayerDecl, StyleRule, Stylesheet,
 };
 pub use selector::{
     normalize_tag_name, parse_selector_list, tags_match_normalized, Combinator, ComplexSelector,
@@ -30,4 +30,4 @@ pub use selector::{
     SimpleSelector, Specificity,
 };
 pub use values::{parse_color, ComputedStyle, ExtraComputedStyle};
-pub use vars::{eval_calc, resolve_vars, CustomProps};
+pub use vars::{resolve_vars, CustomProps};

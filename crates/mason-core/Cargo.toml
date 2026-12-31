@@ -4,12 +4,8 @@ version = "0.1.0"
 edition = "2021"
 
 [features]
-default = ["svg", "inline-text", "filters", "writing-modes", "css-parser"]
+default = ["svg"]
 svg = []
-inline-text = []
-filters = []
-writing-modes = []
-css-parser = []
 
 [dependencies]
 taffy = { workspace = true }

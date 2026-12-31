@@ -462,7 +462,8 @@ public class TextEngine: NSObject {
         }
         (node.view as? MasonElement)?.invalidateLayout()
       } else {
-        invalidate()
+        // Layout-affecting text metric edits must never take the fixed-box paint-only fast path.
+        (node.view as? MasonElement)?.requestLayout()
       }
     } else if textVisualChanged {
       // Visual-only change: rebuild spans and redraw without triggering a
@@ -1421,10 +1422,9 @@ public class TextEngine: NSObject {
   
   
   
-  /// True when this text box has explicit definite width and height (not `auto`),
-  /// has already been laid out, contains only plain text runs, and is not flattened
-  /// inside a parent text container. Content or style changes in this case cannot
-  /// alter the box's size, so a repaint suffices without dirtying Taffy layout.
+  /// True when this text box has explicit fixed `Points` width and height (not `auto` or `%`),
+  /// has already been laid out, contains only plain text runs (no inline-box children), and is
+  /// not flattened inside a parent text container.
   private var canRepaintWithoutRelayout: Bool {
     guard node.isLayoutValid,
           !node.isAnonymous,
@@ -1435,8 +1435,9 @@ public class TextEngine: NSObject {
     else { return false }
     let wt = style.getInt8(StyleKeys.WIDTH_TYPE)
     let ht = style.getInt8(StyleKeys.HEIGHT_TYPE)
-    // 1 = Points, 2 = Percent (definite dimensions independent of text intrinsic size)
-    guard (wt == 1 || wt == 2) && (ht == 1 || ht == 2) else { return false }
+    // Strictly 1 = Points (percent/calc can depend on auto-sized ancestors).
+    guard wt == 1 && ht == 1 else { return false }
+    // Disallow fast path whenever any non-TextNode (inline-box or nested element) child exists.
     return node.children.allSatisfy { $0 is MasonTextNode }
   }
 

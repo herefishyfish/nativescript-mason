@@ -1,5 +1,5 @@
-//! CSS Custom Properties (`--*`) inheritance, `var(--name, fallback)` resolution
-//! with cycle detection, and `calc(...)` arithmetic evaluation.
+//! CSS Custom Properties (`--*`) inheritance and `var(--name, fallback)` resolution
+//! with cycle detection and DoS budgets.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
@@ -72,7 +72,9 @@ pub fn resolve_vars<'a>(raw: &'a str, vars: &CustomProps) -> Cow<'a, str> {
         return Cow::Borrowed(raw);
     }
     let mut visited = FxHashSet::default();
-    match resolve_vars_inner(raw, vars, &mut visited, 0) {
+    let mut expansions = 0usize;
+    let mut output_bytes = 0usize;
+    match resolve_vars_inner(raw, vars, &mut visited, 0, &mut expansions, &mut output_bytes) {
         Some(s) => Cow::Owned(s),
         None => Cow::Owned(String::new()),
     }
@@ -97,18 +99,31 @@ fn contains_var_ignore_case(s: &str) -> bool {
 }
 
 const MAX_VAR_DEPTH: usize = 32;
+const MAX_VAR_EXPANSIONS: usize = 256;
+const MAX_VAR_OUTPUT_BYTES: usize = 16_384;
+
+fn push_checked(out: &mut String, s: &str, output_bytes: &mut usize) -> Option<()> {
+    *output_bytes = output_bytes.checked_add(s.len())?;
+    if *output_bytes > MAX_VAR_OUTPUT_BYTES || out.len().saturating_add(s.len()) > MAX_VAR_OUTPUT_BYTES {
+        return None;
+    }
+    out.push_str(s);
+    Some(())
+}
 
 fn resolve_vars_inner(
     input: &str,
     vars: &CustomProps,
     visited: &mut FxHashSet<String>,
     depth: usize,
+    expansions: &mut usize,
+    output_bytes: &mut usize,
 ) -> Option<String> {
     if depth > MAX_VAR_DEPTH {
         return None;
     }
     let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
+    let mut out = String::with_capacity(input.len().min(MAX_VAR_OUTPUT_BYTES));
     let mut i = 0;
 
     while i < bytes.len() {
@@ -119,10 +134,14 @@ fn resolve_vars_inner(
             && bytes[i + 3] == b'('
             && (i == 0 || !is_ident_char(bytes[i - 1]))
         {
+            *expansions += 1;
+            if *expansions > MAX_VAR_EXPANSIONS {
+                return None;
+            }
             // Find matching closing paren respecting nesting and strings.
             let content_start = i + 4;
             let Some(close_idx) = find_matching_paren(input, content_start) else {
-                out.push_str(&input[i..]);
+                push_checked(&mut out, &input[i..], output_bytes)?;
                 break;
             };
             let inner = &input[content_start..close_idx];
@@ -131,30 +150,47 @@ fn resolve_vars_inner(
 
             if !name.starts_with("--") || visited.contains(name) {
                 let fb = fallback?;
-                let resolved_fb = resolve_vars_inner(fb.trim(), vars, visited, depth + 1)?;
-                out.push_str(&resolved_fb);
+                let resolved_fb =
+                    resolve_vars_inner(fb.trim(), vars, visited, depth + 1, expansions, output_bytes)?;
+                push_checked(&mut out, &resolved_fb, output_bytes)?;
             } else if let Some(val) = vars.get(name) {
                 visited.insert(name.to_string());
-                let resolved = resolve_vars_inner(val, vars, visited, depth + 1);
+                let resolved =
+                    resolve_vars_inner(val, vars, visited, depth + 1, expansions, output_bytes);
                 visited.remove(name);
                 match resolved {
-                    Some(v) if !v.is_empty() => out.push_str(&v),
+                    Some(v) if !v.is_empty() => push_checked(&mut out, &v, output_bytes)?,
                     _ => {
+                        if *expansions > MAX_VAR_EXPANSIONS || *output_bytes > MAX_VAR_OUTPUT_BYTES {
+                            return None;
+                        }
                         let fb = fallback?;
-                        let resolved_fb =
-                            resolve_vars_inner(fb.trim(), vars, visited, depth + 1)?;
-                        out.push_str(&resolved_fb);
+                        let resolved_fb = resolve_vars_inner(
+                            fb.trim(),
+                            vars,
+                            visited,
+                            depth + 1,
+                            expansions,
+                            output_bytes,
+                        )?;
+                        push_checked(&mut out, &resolved_fb, output_bytes)?;
                     }
                 }
             } else {
                 let fb = fallback?;
-                let resolved_fb = resolve_vars_inner(fb.trim(), vars, visited, depth + 1)?;
-                out.push_str(&resolved_fb);
+                let resolved_fb =
+                    resolve_vars_inner(fb.trim(), vars, visited, depth + 1, expansions, output_bytes)?;
+                push_checked(&mut out, &resolved_fb, output_bytes)?;
             }
             i = close_idx + 1;
         } else if let Some(ch) = input[i..].chars().next() {
+            let len = ch.len_utf8();
+            *output_bytes = output_bytes.checked_add(len)?;
+            if *output_bytes > MAX_VAR_OUTPUT_BYTES || out.len().saturating_add(len) > MAX_VAR_OUTPUT_BYTES {
+                return None;
+            }
             out.push(ch);
-            i += ch.len_utf8();
+            i += len;
         } else {
             break;
         }
@@ -167,11 +203,18 @@ fn is_ident_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
 }
 
-fn find_matching_paren(s: &str, start: usize) -> Option<usize> {
+/// Scan `s` from `start` with initial parenthesis nesting `init_depth`, respecting
+/// quoted strings and backslash escapes, returning the byte index where `stop_at(byte, depth)` fires.
+fn scan_balanced(
+    s: &str,
+    start: usize,
+    init_depth: usize,
+    mut stop_at: impl FnMut(u8, usize) -> bool,
+) -> Option<usize> {
     let bytes = s.as_bytes();
-    let mut depth = 1usize;
-    let mut i = start;
+    let mut depth = init_depth;
     let mut quote: Option<u8> = None;
+    let mut i = start;
     while i < bytes.len() {
         let b = bytes[i];
         if let Some(q) = quote {
@@ -184,15 +227,13 @@ fn find_matching_paren(s: &str, start: usize) -> Option<usize> {
                 quote = None;
             }
         } else {
+            if stop_at(b, depth) {
+                return Some(i);
+            }
             match b {
                 b'"' | b'\'' => quote = Some(b),
                 b'(' => depth += 1,
-                b')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(i);
-                    }
-                }
+                b')' => depth = depth.saturating_sub(1),
                 _ => {}
             }
         }
@@ -201,214 +242,13 @@ fn find_matching_paren(s: &str, start: usize) -> Option<usize> {
     None
 }
 
+fn find_matching_paren(s: &str, start: usize) -> Option<usize> {
+    scan_balanced(s, start, 1, |b, d| b == b')' && d == 1)
+}
+
 fn split_var_args(inner: &str) -> (&str, Option<&str>) {
-    let bytes = inner.as_bytes();
-    let mut depth = 0usize;
-    let mut quote: Option<u8> = None;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if let Some(q) = quote {
-            if b == b'\\' && i + 1 < bytes.len() {
-                let next_len = inner[i + 1..].chars().next().map_or(0, char::len_utf8);
-                i += 1 + next_len;
-                continue;
-            }
-            if b == q {
-                quote = None;
-            }
-        } else {
-            match b {
-                b'"' | b'\'' => quote = Some(b),
-                b'(' => depth += 1,
-                b')' => depth = depth.saturating_sub(1),
-                b',' if depth == 0 => return (&inner[..i], Some(&inner[i + 1..])),
-                _ => {}
-            }
-        }
-        i += inner[i..].chars().next().map_or(1, char::len_utf8);
-    }
-    (inner, None)
-}
-
-/// Evaluate a simple CSS `calc(...)` expression to `(value, is_percent)` in px / %.
-///
-/// Supports `+`, `-`, `*`, `/`, nested parentheses, `px`, `em`, `rem`, `%`, and unitless numbers.
-pub fn eval_calc(raw: &str, font_size: f32, root_font_size: f32) -> Option<(f32, bool)> {
-    let trimmed = raw.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    let expr = if lower.starts_with("calc(") && trimmed.ends_with(')') {
-        &trimmed[5..trimmed.len() - 1]
-    } else {
-        return None;
-    };
-    let tokens = tokenize_calc(expr, font_size, root_font_size)?;
-    let mut pos = 0;
-    let val = parse_calc_add(&tokens, &mut pos)?;
-    if pos == tokens.len() {
-        Some(val)
-    } else {
-        None
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-enum CalcTok {
-    Val(f32, bool),
-    Plus,
-    Minus,
-    Mul,
-    Div,
-    LParen,
-    RParen,
-}
-
-fn tokenize_calc(s: &str, font_size: f32, root_font_size: f32) -> Option<Vec<CalcTok>> {
-    let bytes = s.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        match bytes[i] {
-            b'(' => {
-                out.push(CalcTok::LParen);
-                i += 1;
-            }
-            b')' => {
-                out.push(CalcTok::RParen);
-                i += 1;
-            }
-            b'*' => {
-                out.push(CalcTok::Mul);
-                i += 1;
-            }
-            b'/' => {
-                out.push(CalcTok::Div);
-                i += 1;
-            }
-            b'+' if !matches!(
-                out.last(),
-                None | Some(
-                    CalcTok::LParen | CalcTok::Plus | CalcTok::Minus | CalcTok::Mul | CalcTok::Div
-                )
-            ) =>
-            {
-                out.push(CalcTok::Plus);
-                i += 1;
-            }
-            b'-' if !matches!(
-                out.last(),
-                None | Some(
-                    CalcTok::LParen | CalcTok::Plus | CalcTok::Minus | CalcTok::Mul | CalcTok::Div
-                )
-            ) && (i + 1 >= bytes.len() || bytes[i + 1].is_ascii_whitespace()) =>
-            {
-                out.push(CalcTok::Minus);
-                i += 1;
-            }
-            _ => {
-                let start = i;
-                if bytes[i] == b'+' || bytes[i] == b'-' {
-                    i += 1;
-                }
-                while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
-                    i += 1;
-                }
-                if i == start
-                    || (i == start + 1 && (bytes[start] == b'+' || bytes[start] == b'-'))
-                {
-                    return None;
-                }
-                let num: f32 = s[start..i].parse().ok()?;
-                let ustart = i;
-                while i < bytes.len() && (bytes[i].is_ascii_alphabetic() || bytes[i] == b'%') {
-                    i += 1;
-                }
-                let unit = &s[ustart..i];
-                let (v, pct) = match unit.to_ascii_lowercase().as_str() {
-                    "" | "px" => (num, false),
-                    "%" => (num / 100.0, true),
-                    "em" => (num * font_size, false),
-                    "rem" => (num * root_font_size, false),
-                    "ch" => (num * font_size * 0.6, false),
-                    _ => return None,
-                };
-                out.push(CalcTok::Val(v, pct));
-            }
-        }
-    }
-    Some(out)
-}
-
-fn parse_calc_add(toks: &[CalcTok], pos: &mut usize) -> Option<(f32, bool)> {
-    let mut lhs = parse_calc_mul(toks, pos)?;
-    while *pos < toks.len() {
-        match toks[*pos] {
-            CalcTok::Plus => {
-                *pos += 1;
-                let rhs = parse_calc_mul(toks, pos)?;
-                if lhs.1 != rhs.1 && lhs.0 != 0.0 && rhs.0 != 0.0 {
-                    return None;
-                }
-                lhs = (lhs.0 + rhs.0, lhs.1 || rhs.1);
-            }
-            CalcTok::Minus => {
-                *pos += 1;
-                let rhs = parse_calc_mul(toks, pos)?;
-                if lhs.1 != rhs.1 && lhs.0 != 0.0 && rhs.0 != 0.0 {
-                    return None;
-                }
-                lhs = (lhs.0 - rhs.0, lhs.1 || rhs.1);
-            }
-            _ => break,
-        }
-    }
-    Some(lhs)
-}
-
-fn parse_calc_mul(toks: &[CalcTok], pos: &mut usize) -> Option<(f32, bool)> {
-    let mut lhs = parse_calc_atom(toks, pos)?;
-    while *pos < toks.len() {
-        match toks[*pos] {
-            CalcTok::Mul => {
-                *pos += 1;
-                let rhs = parse_calc_atom(toks, pos)?;
-                lhs = (lhs.0 * rhs.0, lhs.1 || rhs.1);
-            }
-            CalcTok::Div => {
-                *pos += 1;
-                let rhs = parse_calc_atom(toks, pos)?;
-                if rhs.0 == 0.0 {
-                    return None;
-                }
-                lhs = (lhs.0 / rhs.0, lhs.1);
-            }
-            _ => break,
-        }
-    }
-    Some(lhs)
-}
-
-fn parse_calc_atom(toks: &[CalcTok], pos: &mut usize) -> Option<(f32, bool)> {
-    match toks.get(*pos)? {
-        CalcTok::Val(v, pct) => {
-            *pos += 1;
-            Some((*v, *pct))
-        }
-        CalcTok::LParen => {
-            *pos += 1;
-            let v = parse_calc_add(toks, pos)?;
-            if !matches!(toks.get(*pos), Some(CalcTok::RParen)) {
-                return None;
-            }
-            *pos += 1;
-            Some(v)
-        }
-        _ => None,
+    match scan_balanced(inner, 0, 0, |b, d| b == b',' && d == 0) {
+        Some(idx) => (&inner[..idx], Some(&inner[idx + 1..])),
+        None => (inner, None),
     }
 }

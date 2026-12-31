@@ -399,12 +399,14 @@ pub fn parse_media_query_list(raw: &str) -> MediaQueryList {
     MediaQueryList { queries }
 }
 
+const MAX_NESTING_DEPTH: usize = 64;
+
 fn parse_single_media_query<'i, 't>(
     parser: &mut Parser<'i, 't>,
 ) -> Result<MediaQuery, cssparser::ParseError<'i, ()>> {
     parser.skip_whitespace();
     if parser.is_exhausted() {
-        return Ok(MediaQuery::all());
+        return Ok(MediaQuery::never());
     }
 
     // Check if the query begins with a parenthesized media condition (no media type),
@@ -419,7 +421,7 @@ fn parse_single_media_query<'i, 't>(
             let after_not = parser.state();
             if matches!(parser.next(), Ok(Token::ParenthesisBlock)) {
                 parser.reset(&start);
-                let cond = parse_media_condition(parser)?;
+                let cond = parse_media_condition(parser, true, 0)?;
                 return Ok(MediaQuery {
                     negated: false,
                     media_type: QueryMediaType::All,
@@ -440,7 +442,7 @@ fn parse_single_media_query<'i, 't>(
         let before_paren = parser.state();
         if matches!(parser.next(), Ok(Token::ParenthesisBlock)) {
             parser.reset(&before_paren);
-            let cond = parse_media_condition(parser)?;
+            let cond = parse_media_condition(parser, true, 0)?;
             return Ok(MediaQuery {
                 negated: false,
                 media_type: QueryMediaType::All,
@@ -481,7 +483,7 @@ fn parse_single_media_query<'i, 't>(
     if !kw.eq_ignore_ascii_case("and") {
         return Ok(MediaQuery::never());
     }
-    let cond = parse_media_condition(parser)?;
+    let cond = parse_media_condition(parser, false, 0)?;
     Ok(MediaQuery {
         negated,
         media_type,
@@ -491,20 +493,22 @@ fn parse_single_media_query<'i, 't>(
 
 fn parse_media_condition<'i, 't>(
     parser: &mut Parser<'i, 't>,
+    allow_or: bool,
+    depth: usize,
 ) -> Result<MediaCondition, cssparser::ParseError<'i, ()>> {
     parser.skip_whitespace();
     if parser
         .try_parse(|p| p.expect_ident_matching("not"))
         .is_ok()
     {
-        let inner = parse_media_in_parens(parser)?;
+        let inner = parse_media_in_parens(parser, depth)?;
         if !parser.is_exhausted() {
             return Ok(MediaCondition::Unknown);
         }
         return Ok(MediaCondition::Not(Box::new(inner)));
     }
 
-    let first = parse_media_in_parens(parser)?;
+    let first = parse_media_in_parens(parser, depth)?;
     if parser.is_exhausted() {
         return Ok(first);
     }
@@ -519,6 +523,9 @@ fn parse_media_condition<'i, 't>(
         let next_is_or = if op_ident.eq_ignore_ascii_case("and") {
             false
         } else if op_ident.eq_ignore_ascii_case("or") {
+            if !allow_or {
+                return Err(parser.new_custom_error(()));
+            }
             true
         } else {
             return Ok(MediaCondition::Unknown);
@@ -526,12 +533,12 @@ fn parse_media_condition<'i, 't>(
         // Per W3C Media Queries L4, mixing `and` and `or` at the same parenthesis level is invalid.
         if let Some(prev) = is_or {
             if prev != next_is_or {
-                return Ok(MediaCondition::Unknown);
+                return Err(parser.new_custom_error(()));
             }
         } else {
             is_or = Some(next_is_or);
         }
-        items.push(parse_media_in_parens(parser)?);
+        items.push(parse_media_in_parens(parser, depth)?);
     }
 
     Ok(if is_or == Some(true) {
@@ -543,7 +550,11 @@ fn parse_media_condition<'i, 't>(
 
 fn parse_media_in_parens<'i, 't>(
     parser: &mut Parser<'i, 't>,
+    depth: usize,
 ) -> Result<MediaCondition, cssparser::ParseError<'i, ()>> {
+    if depth >= MAX_NESTING_DEPTH {
+        return Err(parser.new_custom_error(()));
+    }
     parser.skip_whitespace();
     match parser.next()? {
         Token::ParenthesisBlock => parser.parse_nested_block(|p| {
@@ -557,7 +568,7 @@ fn parse_media_in_parens<'i, 't>(
             };
             p.reset(&state);
             if starts_nested {
-                parse_media_condition(p)
+                parse_media_condition(p, true, depth + 1)
             } else {
                 Ok(MediaCondition::Feature(parse_media_feature(p)))
             }

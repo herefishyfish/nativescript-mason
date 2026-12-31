@@ -48,6 +48,11 @@ namespace winrt::NativeScript::Mason::implementation
             self->InvalidateMeasure();
             self->InvalidateArrange();
         });
+
+        Unloaded([weak = get_weak()](winrt::Windows::Foundation::IInspectable const&, winrt::xaml::RoutedEventArgs const&)
+        {
+            if (auto self = weak.get()) self->m_laidOut = false;
+        });
     }
 
     void View::Invalidate()

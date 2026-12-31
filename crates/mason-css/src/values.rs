@@ -5,7 +5,7 @@
 
 use mason_core::css::box_values::BoxBasis;
 use mason_core::css::color::{parse_color_str, CssColor};
-use mason_core::css::declarations::apply_block;
+use mason_core::css::declarations::apply_entries;
 use mason_core::css::filter::LengthBasis;
 use mason_core::style::{StateKeys, StyleKeys};
 use mason_core::{GridAutoFlow, Style};
@@ -134,12 +134,8 @@ impl ComputedStyle {
             let mut touched_grid = false;
 
             if !self.ordered_declarations.is_empty() {
-                let estimated_len: usize = self
-                    .ordered_declarations
-                    .iter()
-                    .map(|(k, v)| k.len() + v.len() + 2)
-                    .sum();
-                let mut block = String::with_capacity(estimated_len);
+                let mut entries: smallvec::SmallVec<[(&str, &str); 16]> =
+                    smallvec::SmallVec::with_capacity(self.ordered_declarations.len());
                 let mut grid_decls: smallvec::SmallVec<[(&str, &str); 4]> =
                     smallvec::SmallVec::new();
 
@@ -154,16 +150,11 @@ impl ComputedStyle {
                         continue;
                     }
                     record_extra_property(&mut self.extra, p, v);
-                    if p == "background" && parse_color(v, self.color).is_some() {
-                        // Forward pure CSS Color 4/5 values written via `background:` shorthand.
-                        block.push_str("background-color:");
-                        block.push_str(v);
-                        block.push(';');
+                    if p == "background" && parse_color_str(v).is_some() {
+                        // Forward pure CSS Color 4/5 values (including `currentColor`) written via `background:`.
+                        entries.push(("background-color", v));
                     }
-                    block.push_str(p);
-                    block.push(':');
-                    block.push_str(v);
-                    block.push(';');
+                    entries.push((p, v));
                 }
 
                 let basis = BoxBasis {
@@ -175,10 +166,10 @@ impl ComputedStyle {
                     scale,
                 };
 
-                if !block.is_empty() {
+                if !entries.is_empty() {
                     style.prepare_mut();
                     let buf = style.data_mut();
-                    let applied = apply_block(&block, &basis, inherited_argb, buf);
+                    let applied = apply_entries(entries, &basis, inherited_argb, buf);
                     let bits = StateKeys::from_bits_truncate(applied.state);
                     dirty |= bits;
                     self.extra.rest = applied.rest;
@@ -221,6 +212,7 @@ impl ComputedStyle {
                 self.color = Some(c);
             }
         }
+        let resolved_current = self.color.or(Some(inherited_argb));
         for (prop, val) in &self.ordered_declarations {
             let p = prop.as_str();
             let v = val.trim();
@@ -229,7 +221,7 @@ impl ComputedStyle {
             }
             record_extra_property(&mut self.extra, p, v);
             if p == "background-color" || p == "background" {
-                if let Some(c) = parse_color(v, self.color) {
+                if let Some(c) = parse_color(v, resolved_current) {
                     self.background_color = Some(c);
                 }
             }

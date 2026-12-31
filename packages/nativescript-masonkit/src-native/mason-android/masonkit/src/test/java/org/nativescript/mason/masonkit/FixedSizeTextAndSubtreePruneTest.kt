@@ -1,8 +1,10 @@
 package org.nativescript.mason.masonkit
 
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.nativescript.mason.masonkit.enums.Position
 
 class FixedSizeTextAndSubtreePruneTest {
 
@@ -23,19 +25,27 @@ class FixedSizeTextAndSubtreePruneTest {
   }
 
   @Test
-  fun fixedSizeTextBoxRequiresDefiniteWidthHeightAndNoParentTextHost() {
+  fun fixedSizeTextBoxRequiresStrictPointsNoParentHostAndNoInlineBoxChildren() {
     val pts = Dimension.Kind.Points.value
     val pct = Dimension.Kind.Percent.value
     val calc = StyleKeys.CALC_TYPE
     val auto = Dimension.Kind.Auto.value
 
     assertTrue(isFixedSizeTextBox(pts, pts, hasParentTextHost = false))
-    assertTrue(isFixedSizeTextBox(pct, pts, hasParentTextHost = false))
-    assertTrue(isFixedSizeTextBox(calc, pct, hasParentTextHost = false))
+    assertTrue(isFixedSizeTextBox(pts, pts, hasParentTextHost = false, hasInlineBoxChildren = false))
+
+    // Percent and calc can depend on auto-sized ancestors and must NOT take the paint-only fast path.
+    assertFalse(isFixedSizeTextBox(pct, pts, hasParentTextHost = false))
+    assertFalse(isFixedSizeTextBox(pts, pct, hasParentTextHost = false))
+    assertFalse(isFixedSizeTextBox(calc, pts, hasParentTextHost = false))
+    assertFalse(isFixedSizeTextBox(pts, calc, hasParentTextHost = false))
+    assertFalse(isFixedSizeTextBox(calc, pct, hasParentTextHost = false))
+
+    // Inline-box children require layout positioning and must disable the fast path.
+    assertFalse(isFixedSizeTextBox(pts, pts, hasParentTextHost = false, hasInlineBoxChildren = true))
 
     // Flattened inside a parent TextContainer must never skip parent invalidation.
     assertFalse(isFixedSizeTextBox(pts, pts, hasParentTextHost = true))
-    assertFalse(isFixedSizeTextBox(pct, calc, hasParentTextHost = true))
 
     // Either axis auto/intrinsic requires layout invalidation.
     assertFalse(isFixedSizeTextBox(auto, pts, hasParentTextHost = false))
@@ -46,45 +56,43 @@ class FixedSizeTextAndSubtreePruneTest {
 
   @Test
   fun cleanSubtreePruningGuardsEverySafetyCondition() {
-    fun prune(
-      isRoot: Boolean = false,
-      isPlainContainer: Boolean = true,
-      subtreeDirty: Boolean = false,
-      sameTreeSlot: Boolean = true,
-      skipMeasureAndLayout: Boolean = true,
-      sameContentSize: Boolean = true,
-      sameChildCount: Boolean = true,
-      hasOffset: Boolean = false,
-      hasSpecialDescendant: Boolean = false,
-      isSpecialNode: Boolean = false,
-      hasAdjacentFloat: Boolean = false
-    ) = canPruneCleanSubtree(
-      isRoot = isRoot,
-      isPlainContainer = isPlainContainer,
-      subtreeDirty = subtreeDirty,
-      sameTreeSlot = sameTreeSlot,
-      skipMeasureAndLayout = skipMeasureAndLayout,
-      sameContentSize = sameContentSize,
-      sameChildCount = sameChildCount,
-      hasOffset = hasOffset,
-      hasSpecialDescendant = hasSpecialDescendant,
-      isSpecialNode = isSpecialNode,
-      hasAdjacentFloat = hasAdjacentFloat
-    )
-
-    assertTrue(prune())
+    val base = SubtreePruneContext()
+    assertTrue(canPruneCleanSubtree(base))
 
     // Every single guard must independently disable pruning.
-    assertFalse(prune(isRoot = true))
-    assertFalse(prune(isPlainContainer = false))
-    assertFalse(prune(subtreeDirty = true))
-    assertFalse(prune(sameTreeSlot = false))
-    assertFalse(prune(skipMeasureAndLayout = false))
-    assertFalse(prune(sameContentSize = false))
-    assertFalse(prune(sameChildCount = false))
-    assertFalse(prune(hasOffset = true))
-    assertFalse(prune(hasSpecialDescendant = true))
-    assertFalse(prune(isSpecialNode = true))
-    assertFalse(prune(hasAdjacentFloat = true))
+    assertFalse(canPruneCleanSubtree(base.copy(isRoot = true)))
+    assertFalse(canPruneCleanSubtree(base.copy(isPlainContainer = false)))
+    assertFalse(canPruneCleanSubtree(base.copy(subtreeDirty = true)))
+    assertFalse(canPruneCleanSubtree(base.copy(sameTreeSlot = false)))
+    assertFalse(canPruneCleanSubtree(base.copy(skipMeasureAndLayout = false)))
+    assertFalse(canPruneCleanSubtree(base.copy(sameContentSize = false)))
+    assertFalse(canPruneCleanSubtree(base.copy(sameChildCount = false)))
+    assertFalse(canPruneCleanSubtree(base.copy(hasOffset = true)))
+    assertFalse(canPruneCleanSubtree(base.copy(hasSpecialDescendant = true)))
+    assertFalse(canPruneCleanSubtree(base.copy(isSpecialNode = true)))
+    assertFalse(canPruneCleanSubtree(base.copy(hasAdjacentFloat = true)))
+  }
+
+  @Test
+  fun positionAbsoluteIsSpecialLayoutPositionAndDisablesAncestorPruning() {
+    assertTrue(isSpecialLayoutPosition(Position.Absolute))
+    assertTrue(isSpecialLayoutPosition(Position.Fixed))
+    assertTrue(isSpecialLayoutPosition(Position.Sticky))
+    assertFalse(isSpecialLayoutPosition(Position.Static))
+    assertFalse(isSpecialLayoutPosition(Position.Relative))
+
+    // When a descendant has Position.Absolute, its ancestor gets hasSpecialDescendant = true
+    // and canPruneCleanSubtree must return false.
+    assertFalse(canPruneCleanSubtree(SubtreePruneContext(hasSpecialDescendant = true)))
+    assertFalse(canPruneCleanSubtree(SubtreePruneContext(isSpecialNode = isSpecialLayoutPosition(Position.Absolute))))
+  }
+
+  @Test
+  fun ensureCapacityRejectsOverflowNodeIdWithoutHangOrOom() {
+    val executor = MasonBatchExecutor(16)
+    val fakeView = android.view.View(null)
+    executor.registerForeignView(0x4000_0000, fakeView)
+    assertNull(executor.getView(0x4000_0000))
+    assertTrue(executor.tableCapacity() < MasonBatchExecutor.MAX_NODE_ID)
   }
 }

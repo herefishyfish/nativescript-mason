@@ -8,13 +8,16 @@
 use crate::layer::{anon_segment, parse_layer_prelude, LayerPath, LayerPrelude};
 use crate::media::{parse_media_query_list, MediaQueryList};
 use crate::selector::{
-    parse_selector_list_from_parser, Combinator, ComplexSelector, CompoundSelector, SimpleSelector,
-    Specificity,
+    parse_selector_list_from_parser, Combinator, ComplexSelector, CompoundSelector, PseudoClass,
+    SimpleSelector, Specificity,
 };
 use cssparser::{
     AtRuleParser, CowRcStr, DeclarationParser, ParseError, Parser, ParserInput, ParserState,
     QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, StyleSheetParser, Token,
 };
+
+const MAX_NESTING_DEPTH: usize = 64;
+const MAX_EXPANDED_SELECTORS: usize = 256;
 
 /// A single parsed CSS declaration (`property: raw_value [!important]`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -58,12 +61,21 @@ pub struct FontFaceRule {
     pub font_style: Option<String>,
 }
 
+/// A cascade layer declaration in document order, gated by enclosing `@media` conditions.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerDecl {
+    pub path: LayerPath,
+    pub media: Vec<MediaQueryList>,
+    /// Index into `Stylesheet::rules` where this declaration occurred.
+    pub rule_pos: usize,
+}
+
 /// Complete parsed stylesheet.
 #[derive(Debug, Clone, Default)]
 pub struct Stylesheet {
     pub rules: Vec<StyleRule>,
-    /// Layer paths declared in exact encounter order (statements & blocks).
-    pub layer_decls: Vec<LayerPath>,
+    /// Layer declarations in exact encounter order (statements & blocks), with enclosing `@media`.
+    pub layer_decls: Vec<LayerDecl>,
     pub keyframes: Vec<KeyframesRule>,
     pub font_faces: Vec<FontFaceRule>,
     /// Number of rules skipped due to unparseable syntax.
@@ -80,26 +92,17 @@ pub fn parse_stylesheet(css: &str) -> Stylesheet {
         media: Vec::new(),
         layer_prefix: Vec::new(),
         anon_counter: &mut anon_counter,
+        depth: 0,
     };
-    let iter = StyleSheetParser::new(&mut parser, &mut rule_parser);
-    for item in iter {
+    for item in StyleSheetParser::new(&mut parser, &mut rule_parser) {
         match item {
-            Ok(ParsedItem::Rules(rules)) => sheet.rules.extend(rules),
-            Ok(ParsedItem::LayerDecls(decls)) => sheet.layer_decls.extend(decls),
-            Ok(ParsedItem::Keyframes(kf)) => sheet.keyframes.push(kf),
-            Ok(ParsedItem::FontFace(ff)) => sheet.font_faces.push(ff),
-            Ok(ParsedItem::Bundle {
-                rules,
-                layer_decls,
-                keyframes,
-                font_faces,
-            }) => {
-                sheet.rules.extend(rules);
-                sheet.layer_decls.extend(layer_decls);
-                sheet.keyframes.extend(keyframes);
-                sheet.font_faces.extend(font_faces);
-            }
-            Ok(ParsedItem::Ignored) => {}
+            Ok(parsed) => merge_parsed_item(
+                parsed,
+                &mut sheet.rules,
+                &mut sheet.layer_decls,
+                &mut sheet.keyframes,
+                &mut sheet.font_faces,
+            ),
             Err(_) => {
                 sheet.parse_errors += 1;
             }
@@ -112,7 +115,7 @@ pub fn parse_stylesheet(css: &str) -> Stylesheet {
 pub fn parse_inline_declarations(css: &str) -> Vec<Declaration> {
     let mut input = ParserInput::new(css);
     let mut parser = Parser::new(&mut input);
-    let mut decl_parser = DeclAndNestedParser;
+    let mut decl_parser = DeclAndNestedParser { depth: 0 };
     let mut out = Vec::new();
     for item in RuleBodyParser::new(&mut parser, &mut decl_parser) {
         if let Ok(BodyItem::Decl(d)) = item {
@@ -124,16 +127,52 @@ pub fn parse_inline_declarations(css: &str) -> Vec<Declaration> {
 
 enum ParsedItem {
     Rules(Vec<StyleRule>),
-    LayerDecls(Vec<LayerPath>),
+    LayerDecls(Vec<LayerDecl>),
     Keyframes(KeyframesRule),
     FontFace(FontFaceRule),
     Bundle {
         rules: Vec<StyleRule>,
-        layer_decls: Vec<LayerPath>,
+        layer_decls: Vec<LayerDecl>,
         keyframes: Vec<KeyframesRule>,
         font_faces: Vec<FontFaceRule>,
     },
     Ignored,
+}
+
+fn merge_parsed_item(
+    item: ParsedItem,
+    rules: &mut Vec<StyleRule>,
+    layer_decls: &mut Vec<LayerDecl>,
+    keyframes: &mut Vec<KeyframesRule>,
+    font_faces: &mut Vec<FontFaceRule>,
+) {
+    let base_rules = rules.len();
+    match item {
+        ParsedItem::Rules(r) => rules.extend(r),
+        ParsedItem::LayerDecls(decls) => {
+            for mut ld in decls {
+                ld.rule_pos += base_rules;
+                layer_decls.push(ld);
+            }
+        }
+        ParsedItem::Keyframes(kf) => keyframes.push(kf),
+        ParsedItem::FontFace(ff) => font_faces.push(ff),
+        ParsedItem::Bundle {
+            rules: r,
+            layer_decls: ld,
+            keyframes: k,
+            font_faces: f,
+        } => {
+            rules.extend(r);
+            for mut decl in ld {
+                decl.rule_pos += base_rules;
+                layer_decls.push(decl);
+            }
+            keyframes.extend(k);
+            font_faces.extend(f);
+        }
+        ParsedItem::Ignored => {}
+    }
 }
 
 enum TopPrelude {
@@ -149,6 +188,7 @@ struct TopLevelParser<'a> {
     media: Vec<MediaQueryList>,
     layer_prefix: LayerPath,
     anon_counter: &'a mut usize,
+    depth: usize,
 }
 
 impl<'a> TopLevelParser<'a> {
@@ -156,37 +196,26 @@ impl<'a> TopLevelParser<'a> {
         media: Vec<MediaQueryList>,
         layer_prefix: LayerPath,
         anon_counter: &mut usize,
+        depth: usize,
         input: &mut Parser<'i, 't>,
-        initial_layer_decls: Vec<LayerPath>,
+        initial_layer_decls: Vec<LayerDecl>,
     ) -> ParsedItem {
+        if depth >= MAX_NESTING_DEPTH {
+            while input.next().is_ok() {}
+            return ParsedItem::Ignored;
+        }
         let mut sub = TopLevelParser {
             media,
             layer_prefix,
             anon_counter,
+            depth,
         };
         let mut rules = Vec::new();
         let mut layer_decls = initial_layer_decls;
         let mut keyframes = Vec::new();
         let mut font_faces = Vec::new();
-        for item in StyleSheetParser::new(input, &mut sub) {
-            match item {
-                Ok(ParsedItem::Rules(r)) => rules.extend(r),
-                Ok(ParsedItem::LayerDecls(ld)) => layer_decls.extend(ld),
-                Ok(ParsedItem::Keyframes(k)) => keyframes.push(k),
-                Ok(ParsedItem::FontFace(f)) => font_faces.push(f),
-                Ok(ParsedItem::Bundle {
-                    rules: r,
-                    layer_decls: ld,
-                    keyframes: k,
-                    font_faces: f,
-                }) => {
-                    rules.extend(r);
-                    layer_decls.extend(ld);
-                    keyframes.extend(k);
-                    font_faces.extend(f);
-                }
-                _ => {}
-            }
+        for item in StyleSheetParser::new(input, &mut sub).flatten() {
+            merge_parsed_item(item, &mut rules, &mut layer_decls, &mut keyframes, &mut font_faces);
         }
         ParsedItem::Bundle {
             rules,
@@ -218,7 +247,7 @@ impl<'i> QualifiedRuleParser<'i> for TopLevelParser<'_> {
         let mut decls = Vec::new();
         let mut nested_rules = Vec::new();
         let mut nested_keyframes = Vec::new();
-        let mut body_parser = DeclAndNestedParser;
+        let mut body_parser = DeclAndNestedParser { depth: self.depth + 1 };
         for item in RuleBodyParser::new(input, &mut body_parser) {
             match item {
                 Ok(BodyItem::Decl(d)) => decls.push(d),
@@ -308,7 +337,11 @@ impl<'i> AtRuleParser<'i> for TopLevelParser<'_> {
             TopPrelude::Layer(LayerPrelude::Single(rel)) => {
                 let mut full = self.layer_prefix.clone();
                 full.extend(rel);
-                Ok(ParsedItem::LayerDecls(vec![full]))
+                Ok(ParsedItem::LayerDecls(vec![LayerDecl {
+                    path: full,
+                    media: self.media.clone(),
+                    rule_pos: 0,
+                }]))
             }
             TopPrelude::Layer(LayerPrelude::List(list)) => {
                 let decls = list
@@ -316,7 +349,11 @@ impl<'i> AtRuleParser<'i> for TopLevelParser<'_> {
                     .map(|rel| {
                         let mut full = self.layer_prefix.clone();
                         full.extend(rel);
-                        full
+                        LayerDecl {
+                            path: full,
+                            media: self.media.clone(),
+                            rule_pos: 0,
+                        }
                     })
                     .collect();
                 Ok(ParsedItem::LayerDecls(decls))
@@ -339,6 +376,7 @@ impl<'i> AtRuleParser<'i> for TopLevelParser<'_> {
                     combined_media,
                     self.layer_prefix.clone(),
                     self.anon_counter,
+                    self.depth + 1,
                     input,
                     Vec::new(),
                 ))
@@ -347,6 +385,7 @@ impl<'i> AtRuleParser<'i> for TopLevelParser<'_> {
                 self.media.clone(),
                 self.layer_prefix.clone(),
                 self.anon_counter,
+                self.depth + 1,
                 input,
                 Vec::new(),
             )),
@@ -367,11 +406,16 @@ impl<'i> AtRuleParser<'i> for TopLevelParser<'_> {
                         return Ok(ParsedItem::Ignored);
                     }
                 }
-                let initial_decl = vec![full_layer.clone()];
+                let initial_decl = vec![LayerDecl {
+                    path: full_layer.clone(),
+                    media: self.media.clone(),
+                    rule_pos: 0,
+                }];
                 Ok(Self::parse_nested_stylesheet(
                     self.media.clone(),
                     full_layer,
                     self.anon_counter,
+                    self.depth + 1,
                     input,
                     initial_decl,
                 ))
@@ -385,7 +429,7 @@ impl<'i> AtRuleParser<'i> for TopLevelParser<'_> {
                 Ok(ParsedItem::Keyframes(KeyframesRule { name, stops }))
             }
             TopPrelude::FontFace => {
-                let mut body = DeclAndNestedParser;
+                let mut body = DeclAndNestedParser { depth: self.depth + 1 };
                 let mut font_family = String::new();
                 let mut src = String::new();
                 let mut font_weight = None;
@@ -424,7 +468,9 @@ enum BodyItem {
     Keyframes(KeyframesRule),
 }
 
-struct DeclAndNestedParser;
+struct DeclAndNestedParser {
+    depth: usize,
+}
 
 impl<'i> DeclarationParser<'i> for DeclAndNestedParser {
     type Declaration = BodyItem;
@@ -497,10 +543,14 @@ impl<'i> QualifiedRuleParser<'i> for DeclAndNestedParser {
         _start: &ParserState,
         input: &mut Parser<'i, 't>,
     ) -> Result<Self::QualifiedRule, ParseError<'i, ()>> {
+        if self.depth >= MAX_NESTING_DEPTH {
+            while input.next().is_ok() {}
+            return Ok(BodyItem::Nested(Vec::new(), Vec::new()));
+        }
         let mut decls = Vec::new();
         let mut nested = Vec::new();
         let mut kfs = Vec::new();
-        let mut sub_parser = DeclAndNestedParser;
+        let mut sub_parser = DeclAndNestedParser { depth: self.depth + 1 };
         for item in RuleBodyParser::new(input, &mut sub_parser) {
             match item {
                 Ok(BodyItem::Decl(d)) => decls.push(d),
@@ -581,10 +631,14 @@ impl<'i> AtRuleParser<'i> for DeclAndNestedParser {
                 Ok(BodyItem::Keyframes(KeyframesRule { name, stops }))
             }
             NestedAtPrelude::Media(mql) => {
+                if self.depth >= MAX_NESTING_DEPTH {
+                    while input.next().is_ok() {}
+                    return Ok(BodyItem::Nested(Vec::new(), Vec::new()));
+                }
                 let mut decls = Vec::new();
                 let mut nested = Vec::new();
                 let mut kfs = Vec::new();
-                let mut sub = DeclAndNestedParser;
+                let mut sub = DeclAndNestedParser { depth: self.depth + 1 };
                 for item in RuleBodyParser::new(input, &mut sub) {
                     match item {
                         Ok(BodyItem::Decl(d)) => decls.push(d),
@@ -603,7 +657,7 @@ impl<'i> AtRuleParser<'i> for DeclAndNestedParser {
                     nested.push(StyleRule {
                         selectors: vec![ComplexSelector {
                             head: CompoundSelector {
-                                simples: smallvec::smallvec![SimpleSelector::Universal],
+                                simples: smallvec::smallvec![SimpleSelector::NestingParent],
                             },
                             tail: smallvec::SmallVec::new(),
                             pseudo_element: None,
@@ -666,7 +720,7 @@ impl<'i> QualifiedRuleParser<'i> for KeyframeStopParser {
         input: &mut Parser<'i, 't>,
     ) -> Result<Self::QualifiedRule, ParseError<'i, ()>> {
         let mut decls = Vec::new();
-        let mut body = DeclAndNestedParser;
+        let mut body = DeclAndNestedParser { depth: 0 };
         for item in RuleBodyParser::new(input, &mut body) {
             if let Ok(BodyItem::Decl(d)) = item {
                 decls.push(d);
@@ -694,33 +748,103 @@ fn consume_to_end<'i, 't>(input: &mut Parser<'i, 't>) -> String {
     input.slice_from(start).trim().to_string()
 }
 
-/// Expand CSS nesting (`& .child`, `&.active`, or implicit descendant `.child`) against parent selectors.
+fn compound_has_nesting(c: &CompoundSelector) -> bool {
+    c.simples.iter().any(|s| matches!(s, SimpleSelector::NestingParent))
+}
+
+fn expand_compound_with_parent(
+    comp: &CompoundSelector,
+    parent: &ComplexSelector,
+) -> CompoundSelector {
+    let mut simples = smallvec::SmallVec::new();
+    for s in &comp.simples {
+        if matches!(s, SimpleSelector::NestingParent) {
+            if parent.tail.is_empty() {
+                simples.extend(parent.head.simples.iter().cloned());
+            } else {
+                simples.push(SimpleSelector::PseudoClass(PseudoClass::Is(vec![
+                    parent.clone(),
+                ])));
+            }
+        } else {
+            simples.push(s.clone());
+        }
+    }
+    CompoundSelector { simples }
+}
+
+/// Expand CSS nesting (`& .child`, `&.active`, `.sub &`, or implicit descendant `.child` / `*`)
+/// against parent selectors, capped at `MAX_EXPANDED_SELECTORS` to prevent combinatorial blowup.
 fn expand_nested_selectors(
     parents: &[ComplexSelector],
     children: &[ComplexSelector],
 ) -> Vec<ComplexSelector> {
-    let mut out = Vec::with_capacity(parents.len() * children.len());
+    let cap = parents
+        .len()
+        .checked_mul(children.len())
+        .unwrap_or(MAX_EXPANDED_SELECTORS)
+        .min(MAX_EXPANDED_SELECTORS);
+    let mut out = Vec::with_capacity(cap);
     for p in parents {
         for c in children {
-            let mut combined = p.clone();
-            let starts_with_amp = c
-                .head
-                .simples
-                .first()
-                .map(|s| matches!(s, SimpleSelector::Universal))
-                .unwrap_or(false);
-            if starts_with_amp {
-                let extra: Vec<SimpleSelector> = c.head.simples.iter().skip(1).cloned().collect();
-                if let Some((_, last)) = combined.tail.last_mut() {
+            if out.len() >= MAX_EXPANDED_SELECTORS {
+                return out;
+            }
+            let head_has_amp = compound_has_nesting(&c.head);
+            let tail_has_amp = c.tail.iter().any(|(_, comp)| compound_has_nesting(comp));
+            let mut combined = if !head_has_amp && !tail_has_amp {
+                let mut res = p.clone();
+                res.tail.push((Combinator::Descendant, c.head.clone()));
+                res.tail.extend(c.tail.iter().cloned());
+                res
+            } else if head_has_amp && !tail_has_amp {
+                let mut res = p.clone();
+                let extra = c
+                    .head
+                    .simples
+                    .iter()
+                    .filter(|s| !matches!(s, SimpleSelector::NestingParent))
+                    .cloned();
+                if let Some((_, last)) = res.tail.last_mut() {
                     last.simples.extend(extra);
                 } else {
-                    combined.head.simples.extend(extra);
+                    res.head.simples.extend(extra);
                 }
-                combined.tail.extend(c.tail.iter().cloned());
+                res.tail.extend(c.tail.iter().cloned());
+                res
             } else {
-                combined.tail.push((Combinator::Descendant, c.head.clone()));
-                combined.tail.extend(c.tail.iter().cloned());
-            }
+                let mut res = if head_has_amp {
+                    let mut base = p.clone();
+                    let extra = c
+                        .head
+                        .simples
+                        .iter()
+                        .filter(|s| !matches!(s, SimpleSelector::NestingParent))
+                        .cloned();
+                    if let Some((_, last)) = base.tail.last_mut() {
+                        last.simples.extend(extra);
+                    } else {
+                        base.head.simples.extend(extra);
+                    }
+                    base
+                } else {
+                    ComplexSelector {
+                        head: c.head.clone(),
+                        tail: smallvec::SmallVec::new(),
+                        pseudo_element: None,
+                        specificity: Specificity::zero(),
+                    }
+                };
+                for (comb, comp) in &c.tail {
+                    let expanded = if compound_has_nesting(comp) {
+                        expand_compound_with_parent(comp, p)
+                    } else {
+                        comp.clone()
+                    };
+                    res.tail.push((*comb, expanded));
+                }
+                res
+            };
             if c.pseudo_element.is_some() {
                 combined.pseudo_element = c.pseudo_element.clone();
             }

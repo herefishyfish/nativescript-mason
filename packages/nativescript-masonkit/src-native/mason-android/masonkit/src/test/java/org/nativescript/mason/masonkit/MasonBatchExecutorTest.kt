@@ -7,183 +7,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 class MasonBatchExecutorTest {
-
-  private class BatchWriter {
-    private val cmd = ByteArrayOutputStream()
-    private val str = ByteArrayOutputStream()
-
-    init {
-      writeHeader(MasonBatchExecutor.MAGIC, MasonBatchExecutor.VERSION, 0)
-    }
-
-    fun resetWithHeader(magic: Int, version: Int, reserved: Int = 0) {
-      cmd.reset()
-      writeHeader(magic, version, reserved)
-    }
-
-    private fun writeHeader(magic: Int, version: Int, reserved: Int) {
-      putInt(magic)
-      putShort(version)
-      putShort(reserved)
-    }
-
-    private fun putByte(v: Int) = cmd.write(v and 0xFF)
-    private fun putShort(v: Int) {
-      cmd.write(v and 0xFF)
-      cmd.write((v ushr 8) and 0xFF)
-    }
-    private fun putInt(v: Int) {
-      cmd.write(v and 0xFF)
-      cmd.write((v ushr 8) and 0xFF)
-      cmd.write((v ushr 16) and 0xFF)
-      cmd.write((v ushr 24) and 0xFF)
-    }
-    private fun putFloat(v: Float) = putInt(java.lang.Float.floatToRawIntBits(v))
-
-    fun intern(s: String): Pair<Int, Int> {
-      val bytes = s.toByteArray(Charsets.UTF_8)
-      val off = str.size()
-      str.write(bytes)
-      return off to bytes.size
-    }
-
-    fun recordHeader(opcode: Int, nodeId: Int, flags: Int = 0, extra: Int = 0) {
-      putByte(opcode)
-      putByte(flags)
-      putShort(extra)
-      putInt(nodeId)
-    }
-
-    fun createNode(nodeId: Int, kind: Int, subkind: Int = 0, nodeFlags: Int = 0) {
-      recordHeader(MasonBatchExecutor.OP_CREATE_NODE, nodeId)
-      putByte(kind)
-      putByte(subkind)
-      putShort(nodeFlags)
-    }
-
-    fun destroyNode(nodeId: Int) {
-      recordHeader(MasonBatchExecutor.OP_DESTROY_NODE, nodeId)
-    }
-
-    fun insertChild(parentId: Int, childId: Int, index: Int = -1) {
-      recordHeader(MasonBatchExecutor.OP_INSERT_CHILD, parentId)
-      putInt(childId)
-      putInt(index)
-    }
-
-    fun removeChild(parentId: Int, childId: Int) {
-      recordHeader(MasonBatchExecutor.OP_REMOVE_CHILD, parentId)
-      putInt(childId)
-    }
-
-    fun writeStyleBytes(nodeId: Int, styleOffset: Int, bytes: ByteArray) {
-      recordHeader(MasonBatchExecutor.OP_WRITE_STYLE_BYTES, nodeId)
-      putShort(styleOffset)
-      putShort(bytes.size)
-      cmd.write(bytes)
-      val pad = ((bytes.size + 3) and 3.inv()) - bytes.size
-      repeat(pad) { putByte(0) }
-    }
-
-    fun commitStyle(nodeId: Int, lowLo: Int, lowHi: Int, highLo: Int, highHi: Int) {
-      recordHeader(MasonBatchExecutor.OP_COMMIT_STYLE, nodeId)
-      putInt(lowLo)
-      putInt(lowHi)
-      putInt(highLo)
-      putInt(highHi)
-    }
-
-    fun applyCssDecls(nodeId: Int, css: String) {
-      val (off, len) = intern(css)
-      recordHeader(MasonBatchExecutor.OP_APPLY_CSS_DECLS, nodeId)
-      putInt(off)
-      putInt(len)
-    }
-
-    fun setText(nodeId: Int, text: String) {
-      val (off, len) = intern(text)
-      recordHeader(MasonBatchExecutor.OP_SET_TEXT, nodeId)
-      putInt(off)
-      putInt(len)
-    }
-
-    fun setImageSrc(nodeId: Int, src: String) {
-      val (off, len) = intern(src)
-      recordHeader(MasonBatchExecutor.OP_SET_IMAGE_SRC, nodeId)
-      putInt(off)
-      putInt(len)
-    }
-
-    fun setScrollOptions(nodeId: Int, flags: Int, x: Float, y: Float, applyScrollTo: Boolean) {
-      recordHeader(
-        MasonBatchExecutor.OP_SET_SCROLL_OPTIONS,
-        nodeId,
-        extra = if (applyScrollTo) MasonBatchExecutor.SCROLL_EXTRA_APPLY_SCROLL_TO else 0
-      )
-      putInt(flags)
-      putFloat(x)
-      putFloat(y)
-    }
-
-    fun setInputProp(nodeId: Int, propId: Int, intVal: Int = 0, strVal: String? = null) {
-      val (off, len) = if (strVal != null) intern(strVal) else (0 to 0)
-      recordHeader(MasonBatchExecutor.OP_SET_INPUT_PROP, nodeId)
-      putShort(propId)
-      putShort(intVal)
-      putInt(off)
-      putInt(len)
-    }
-
-    fun setEventMask(nodeId: Int, mask: Int) {
-      recordHeader(MasonBatchExecutor.OP_SET_EVENT_MASK, nodeId)
-      putInt(mask)
-    }
-
-    fun layoutRoot(nodeId: Int, availWidth: Float, availHeight: Float, dpiScale: Float) {
-      recordHeader(MasonBatchExecutor.OP_LAYOUT_ROOT, nodeId)
-      putFloat(availWidth)
-      putFloat(availHeight)
-      putFloat(dpiScale)
-    }
-
-    fun setPseudoState(nodeId: Int, mask: Int) {
-      recordHeader(MasonBatchExecutor.OP_SET_PSEUDO_STATE, nodeId)
-      putShort(mask)
-      putShort(0)
-    }
-
-    fun setAria(nodeId: Int, propId: Int, value: String) {
-      val (off, len) = intern(value)
-      recordHeader(MasonBatchExecutor.OP_SET_ARIA, nodeId)
-      putShort(propId)
-      putShort(0)
-      putInt(off)
-      putInt(len)
-    }
-
-    fun appendRawByte(b: Int) = putByte(b)
-
-    fun build(direct: Boolean = false): Pair<ByteBuffer, ByteBuffer> {
-      val cb = cmd.toByteArray()
-      val sb = str.toByteArray()
-      val cmdBuf = if (direct) {
-        ByteBuffer.allocateDirect(cb.size).order(ByteOrder.LITTLE_ENDIAN).put(cb).apply { flip() }
-      } else {
-        ByteBuffer.wrap(cb).order(ByteOrder.LITTLE_ENDIAN)
-      }
-      val strBuf = if (direct) {
-        ByteBuffer.allocateDirect(sb.size).order(ByteOrder.LITTLE_ENDIAN).put(sb).apply { flip() }
-      } else {
-        ByteBuffer.wrap(sb)
-      }
-      return cmdBuf to strBuf
-    }
-  }
 
   private class RecordingSink : MasonBatchExecutor.BatchSink {
     val log = ArrayList<String>()
@@ -202,8 +29,7 @@ class MasonBatchExecutorTest {
       log.add("remove:$parentId:$childId")
     }
     override fun onWriteStyleBytes(nodeId: Int, styleOffset: Int, src: ByteBuffer, srcOffset: Int, byteLen: Int) {
-      val copy = ByteArray(byteLen) { i -> src.get(srcOffset + i) }
-      lastStyleBytes = copy
+      lastStyleBytes = ByteArray(byteLen) { i -> src.get(srcOffset + i) }
       log.add("styleBytes:$nodeId:$styleOffset:$byteLen")
     }
     override fun onCommitStyle(nodeId: Int, lowLo: Int, lowHi: Int, highLo: Int, highHi: Int) {
@@ -241,7 +67,7 @@ class MasonBatchExecutorTest {
   @Test
   fun decodesAllFifteenOpcodesHeapAndDirect() {
     for (direct in listOf(false, true)) {
-      val writer = BatchWriter()
+      val writer = BatchTestBuilder()
       writer.createNode(1, MasonBatchExecutor.KIND_VIEW, 0, 0)
       writer.createNode(2, MasonBatchExecutor.KIND_TEXT, 2, MasonBatchExecutor.NODE_FLAG_ANONYMOUS)
       writer.insertChild(1, 2, -1)
@@ -291,7 +117,7 @@ class MasonBatchExecutorTest {
 
   @Test
   fun handlesBigEndianByteBufferWithoutMutatingOrder() {
-    val writer = BatchWriter()
+    val writer = BatchTestBuilder()
     writer.createNode(7, MasonBatchExecutor.KIND_BUTTON)
     val (leBuf, strBuf) = writer.build()
     val beBuf = leBuf.duplicate().order(ByteOrder.BIG_ENDIAN)
@@ -305,8 +131,7 @@ class MasonBatchExecutorTest {
 
   @Test
   fun emptyValidBatchReturnsZero() {
-    val writer = BatchWriter()
-    val (cmdBuf, strBuf) = writer.build()
+    val (cmdBuf, strBuf) = BatchTestBuilder().build()
     val sink = RecordingSink()
     assertEquals(0, MasonBatchExecutor().decodeBatch(cmdBuf, cmdBuf.limit(), strBuf, strBuf.limit(), sink))
     assertTrue(sink.log.isEmpty())
@@ -322,40 +147,78 @@ class MasonBatchExecutorTest {
     assertEquals(MasonBatchExecutor.ERR_INVALID_HEADER, executor.decodeBatch(tiny, 4, null, 0, sink))
 
     // Bad magic
-    val badMagic = BatchWriter().apply { resetWithHeader(0x12345678, MasonBatchExecutor.VERSION) }.build().first
+    val badMagic = BatchTestBuilder().apply { resetWithHeader(0x12345678, MasonBatchExecutor.VERSION) }.build().first
     assertEquals(MasonBatchExecutor.ERR_INVALID_HEADER, executor.decodeBatch(badMagic, badMagic.limit(), null, 0, sink))
 
     // Bad version
-    val badVer = BatchWriter().apply { resetWithHeader(MasonBatchExecutor.MAGIC, 99) }.build().first
+    val badVer = BatchTestBuilder().apply { resetWithHeader(MasonBatchExecutor.MAGIC, 99) }.build().first
     assertEquals(MasonBatchExecutor.ERR_UNSUPPORTED_VERSION, executor.decodeBatch(badVer, badVer.limit(), null, 0, sink))
 
     // Unaligned length
-    val unaligned = BatchWriter().apply { appendRawByte(1) }.build().first
+    val unaligned = BatchTestBuilder().apply { appendRawByte(1) }.build().first
     assertEquals(MasonBatchExecutor.ERR_UNALIGNED, executor.decodeBatch(unaligned, unaligned.limit(), null, 0, sink))
 
     // Truncated record payload (OP_CREATE_NODE missing 4B payload -> only 8B record header)
-    val truncated = BatchWriter().apply {
+    val truncated = BatchTestBuilder().apply {
       recordHeader(MasonBatchExecutor.OP_CREATE_NODE, 1)
     }.build().first
     assertEquals(MasonBatchExecutor.ERR_TRUNCATED, executor.decodeBatch(truncated, truncated.limit(), null, 0, sink))
 
     // Unknown opcode
-    val unknown = BatchWriter().apply {
+    val unknown = BatchTestBuilder().apply {
       recordHeader(0x7F, 1)
     }.build().first
     assertEquals(MasonBatchExecutor.ERR_UNKNOWN_OPCODE, executor.decodeBatch(unknown, unknown.limit(), null, 0, sink))
 
     // Out-of-bounds string slice
-    val badStr = BatchWriter().apply { setText(1, "hello") }.build().first
+    val badStr = BatchTestBuilder().apply { setText(1, "hello") }.build().first
     assertEquals(MasonBatchExecutor.ERR_INVALID_STRING, executor.decodeBatch(badStr, badStr.limit(), null, 0, sink))
 
+    // Out-of-bounds string offset even when len == 0
+    val badZeroLenOffset = BatchTestBuilder().apply { setTextRaw(1, 9999, 0) }.build().first
+    assertEquals(
+      MasonBatchExecutor.ERR_INVALID_STRING,
+      executor.decodeBatch(badZeroLenOffset, badZeroLenOffset.limit(), ByteBuffer.allocate(0), 0, sink)
+    )
+
+    // Invalid UTF-8 bytes rejected strictly
+    val invalidUtf8Writer = BatchTestBuilder().apply {
+      val (off, len) = internRaw(byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0x80.toByte()))
+      setTextRaw(1, off, len)
+    }
+    val (badUtf8Cmd, badUtf8Str) = invalidUtf8Writer.build()
+    assertEquals(
+      MasonBatchExecutor.ERR_INVALID_STRING,
+      executor.decodeBatch(badUtf8Cmd, badUtf8Cmd.limit(), badUtf8Str, badUtf8Str.limit(), sink)
+    )
+
     // Out-of-bounds style offset (> 920B)
-    val badStyle = BatchWriter().apply { writeStyleBytes(1, StyleKeys.STYLE_BUFFER_SIZE - 2, byteArrayOf(1, 2, 3, 4)) }.build().first
-    assertEquals(MasonBatchExecutor.ERR_INVALID_STYLE_RANGE, executor.decodeBatch(badStyle, badStyle.limit(), null, 0, sink))
+    val badStyle = BatchTestBuilder().apply { writeStyleBytes(1, StyleKeys.STYLE_BUFFER_SIZE - 2, byteArrayOf(1, 2, 3, 4)) }.build().first
+    assertEquals(MasonBatchExecutor.ERR_STYLE_BOUNDS, executor.decodeBatch(badStyle, badStyle.limit(), null, 0, sink))
+
+    // REF_COUNT (320..324) overlap rejected (exact, leading overlap, trailing overlap)
+    for ((off, len) in listOf(StyleKeys.REF_COUNT to 4, StyleKeys.REF_COUNT - 2 to 4, StyleKeys.REF_COUNT + 2 to 4)) {
+      val refWrite = BatchTestBuilder().apply { writeStyleBytes(1, off, ByteArray(len)) }.build().first
+      assertEquals(
+        "offset=$off len=$len must be rejected",
+        MasonBatchExecutor.ERR_STYLE_BOUNDS,
+        executor.decodeBatch(refWrite, refWrite.limit(), null, 0, sink)
+      )
+    }
+
+    // Out-of-range nodeId (>= MAX_NODE_ID or negative)
+    val hugeNode = BatchTestBuilder().apply { createNode(0x4000_0000, MasonBatchExecutor.KIND_VIEW) }.build().first
+    assertEquals(MasonBatchExecutor.ERR_INVALID_NODE_ID, executor.decodeBatch(hugeNode, hugeNode.limit(), null, 0, sink))
+
+    val negativeNode = BatchTestBuilder().apply { createNode(-1, MasonBatchExecutor.KIND_VIEW) }.build().first
+    assertEquals(MasonBatchExecutor.ERR_INVALID_NODE_ID, executor.decodeBatch(negativeNode, negativeNode.limit(), null, 0, sink))
+
+    val badChildId = BatchTestBuilder().apply { insertChild(1, MasonBatchExecutor.MAX_NODE_ID, -1) }.build().first
+    assertEquals(MasonBatchExecutor.ERR_INVALID_NODE_ID, executor.decodeBatch(badChildId, badChildId.limit(), null, 0, sink))
   }
 
   @Test
-  fun denseNodeTableAutoGrowsAndClearsCleanly() {
+  fun denseNodeTableAutoGrowsRejectsOverflowAndClearsCleanly() {
     val executor = MasonBatchExecutor(initialCapacity = 16)
     assertEquals(16, executor.tableCapacity())
     assertNull(executor.getView(0))
@@ -367,7 +230,14 @@ class MasonBatchExecutorTest {
     executor.registerForeignView(0, v0)
     executor.registerForeignView(200, v200)
 
+    // Regression: 0x40000000 previously infinite-looped in ensureCapacity; must be rejected safely.
+    executor.registerForeignView(0x4000_0000, v0)
+    executor.registerForeignView(MasonBatchExecutor.MAX_NODE_ID, v0)
+    assertNull(executor.getView(0x4000_0000))
+    assertNull(executor.getView(MasonBatchExecutor.MAX_NODE_ID))
+
     assertTrue(executor.tableCapacity() > 200)
+    assertTrue(executor.tableCapacity() <= MasonBatchExecutor.MAX_NODE_ID)
     assertEquals(2, executor.activeNodeCount())
     assertSame(v0, executor.getView(0))
     assertSame(v200, executor.getView(200))

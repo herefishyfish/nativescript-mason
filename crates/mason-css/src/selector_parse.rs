@@ -7,6 +7,8 @@ use crate::selector::{
 use cssparser::{ParseError, Parser, ParserInput, Token};
 use smallvec::SmallVec;
 
+const MAX_NESTING_DEPTH: usize = 64;
+
 /// Parse a comma-separated selector list, e.g. `.monaco-editor .view-line, .mtk1`.
 pub fn parse_selector_list(input_str: &str) -> Result<Vec<ComplexSelector>, String> {
     let mut pi = ParserInput::new(input_str);
@@ -17,9 +19,16 @@ pub fn parse_selector_list(input_str: &str) -> Result<Vec<ComplexSelector>, Stri
 pub fn parse_selector_list_from_parser<'i, 't>(
     parser: &mut Parser<'i, 't>,
 ) -> Result<Vec<ComplexSelector>, ParseError<'i, ()>> {
+    parse_selector_list_with_depth(parser, 0)
+}
+
+fn parse_selector_list_with_depth<'i, 't>(
+    parser: &mut Parser<'i, 't>,
+    depth: usize,
+) -> Result<Vec<ComplexSelector>, ParseError<'i, ()>> {
     let mut list = Vec::new();
     loop {
-        let sel = parse_complex_selector(parser)?;
+        let sel = parse_complex_selector(parser, depth)?;
         list.push(sel);
         if parser.try_parse(Parser::expect_comma).is_err() {
             break;
@@ -33,8 +42,9 @@ pub fn parse_selector_list_from_parser<'i, 't>(
 
 fn parse_complex_selector<'i, 't>(
     parser: &mut Parser<'i, 't>,
+    depth: usize,
 ) -> Result<ComplexSelector, ParseError<'i, ()>> {
-    let (head, mut pseudo_element) = parse_compound_selector(parser)?;
+    let (head, mut pseudo_element) = parse_compound_selector(parser, depth)?;
     let mut tail = SmallVec::new();
 
     loop {
@@ -74,7 +84,7 @@ fn parse_complex_selector<'i, 't>(
                 }
             }
         };
-        let (next_compound, next_pe) = parse_compound_selector(parser)?;
+        let (next_compound, next_pe) = parse_compound_selector(parser, depth)?;
         if next_pe.is_some() {
             pseudo_element = next_pe;
         }
@@ -93,6 +103,7 @@ fn parse_complex_selector<'i, 't>(
 
 fn parse_compound_selector<'i, 't>(
     parser: &mut Parser<'i, 't>,
+    depth: usize,
 ) -> Result<(CompoundSelector, Option<PseudoElement>), ParseError<'i, ()>> {
     parser.skip_whitespace();
     let mut simples = SmallVec::new();
@@ -103,8 +114,11 @@ fn parse_compound_selector<'i, 't>(
         Ok(Token::Ident(tag)) => {
             simples.push(SimpleSelector::Tag(normalize_tag_name(tag)));
         }
-        Ok(Token::Delim('*')) | Ok(Token::Delim('&')) => {
+        Ok(Token::Delim('*')) => {
             simples.push(SimpleSelector::Universal);
+        }
+        Ok(Token::Delim('&')) => {
+            simples.push(SimpleSelector::NestingParent);
         }
         _ => {
             parser.reset(&start);
@@ -118,6 +132,9 @@ fn parse_compound_selector<'i, 't>(
             Err(_) => break,
         };
         match tok {
+            Token::Delim('&') => {
+                simples.push(SimpleSelector::NestingParent);
+            }
             Token::IDHash(id) | Token::Hash(id) => {
                 simples.push(SimpleSelector::Id(id.to_string()));
             }
@@ -189,8 +206,8 @@ fn parse_compound_selector<'i, 't>(
                             });
                             pseudo_element = Some(PseudoElement::Other(lower));
                         } else {
-                            let pc =
-                                parser.parse_nested_block(|p| parse_functional_pseudo(&lower, p))?;
+                            let pc = parser
+                                .parse_nested_block(|p| parse_functional_pseudo(&lower, p, depth))?;
                             simples.push(SimpleSelector::PseudoClass(pc));
                         }
                     }
@@ -253,18 +270,23 @@ fn parse_attribute_selector<'i, 't>(
 fn parse_functional_pseudo<'i, 't>(
     name: &str,
     parser: &mut Parser<'i, 't>,
+    depth: usize,
 ) -> Result<PseudoClass, ParseError<'i, ()>> {
+    if depth >= MAX_NESTING_DEPTH {
+        return Err(parser.new_custom_error(()));
+    }
+    let next_depth = depth + 1;
     match name {
         "not" => {
-            let list = parse_selector_list_from_parser(parser)?;
+            let list = parse_selector_list_with_depth(parser, next_depth)?;
             Ok(PseudoClass::Not(list))
         }
         "is" => {
-            let list = parse_selector_list_from_parser(parser)?;
+            let list = parse_selector_list_with_depth(parser, next_depth)?;
             Ok(PseudoClass::Is(list))
         }
         "where" => {
-            let list = parse_selector_list_from_parser(parser)?;
+            let list = parse_selector_list_with_depth(parser, next_depth)?;
             Ok(PseudoClass::Where(list))
         }
         "has" => {
@@ -281,7 +303,7 @@ fn parse_functional_pseudo<'i, 't>(
                         Combinator::Descendant
                     }
                 };
-                let selector = parse_complex_selector(parser)?;
+                let selector = parse_complex_selector(parser, next_depth)?;
                 rels.push(RelativeSelector { leading, selector });
                 if parser.try_parse(Parser::expect_comma).is_err() {
                     break;

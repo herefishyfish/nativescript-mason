@@ -2,7 +2,7 @@
 //! ancestor/sibling combinator dependency tracking for O(1) dirty pruning.
 
 use crate::layer::{scope_layer_path, LayerPath, LayerRegistry, UNLAYERED_RANK};
-use crate::media::MediaQueryList;
+use crate::media::{MediaEnv, MediaQueryList};
 use crate::parser::{Declaration, FontFaceRule, KeyframesRule, StyleRule, Stylesheet};
 use crate::selector::{
     Combinator, ComplexSelector, CompoundSelector, PseudoClass, PseudoElement, PseudoState,
@@ -11,44 +11,116 @@ use crate::selector::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 
+/// Which invalidation paths a DOM metadata mutation triggers.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct MutationFlags {
+    pub ancestor: bool,
+    pub sibling: bool,
+    pub has: bool,
+}
+
+impl MutationFlags {
+    #[inline]
+    pub fn or(self, other: Self) -> Self {
+        Self {
+            ancestor: self.ancestor || other.ancestor,
+            sibling: self.sibling || other.sibling,
+            has: self.has || other.has,
+        }
+    }
+}
+
+/// Feature buckets collected for one combinator relationship (ancestor, sibling, or `:has()`).
+#[derive(Debug, Default, Clone)]
+pub(crate) struct FeatureSet {
+    pub pseudos: PseudoState,
+    pub classes: FxHashSet<String>,
+    pub ids: FxHashSet<String>,
+    pub attrs: FxHashSet<String>,
+    pub tags: FxHashSet<String>,
+}
+
+impl FeatureSet {
+    pub fn clear(&mut self) {
+        self.pseudos = PseudoState::empty();
+        self.classes.clear();
+        self.ids.clear();
+        self.attrs.clear();
+        self.tags.clear();
+    }
+}
+
 /// Collected features from non-rightmost compounds used for O(1) dirty pruning.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct CombinatorDeps {
-    pub ancestor_pseudos: PseudoState,
-    pub ancestor_classes: FxHashSet<String>,
-    pub ancestor_ids: FxHashSet<String>,
-    pub ancestor_attrs: FxHashSet<String>,
-    pub sibling_pseudos: PseudoState,
-    pub sibling_classes: FxHashSet<String>,
-    pub sibling_ids: FxHashSet<String>,
-    pub sibling_attrs: FxHashSet<String>,
+    pub ancestor: FeatureSet,
+    pub sibling: FeatureSet,
+    pub has: FeatureSet,
+    /// True if any selector uses `+` or `~` combinators.
+    pub has_any_sibling: bool,
     /// True if any selector combines a sibling combinator (`+`/`~`) with a later
     /// descendant/child combinator (e.g. `.a:hover + .b .c`), meaning a sibling
     /// invalidation must dirty that sibling's subtree too.
     pub sibling_propagates_to_subtree: bool,
-    pub has_pseudos: PseudoState,
-    pub has_classes: FxHashSet<String>,
-    pub has_ids: FxHashSet<String>,
-    pub has_attrs: FxHashSet<String>,
+    /// True if any selector contains `:has(...)`.
+    pub has_any_has: bool,
+    /// True if any `:has(...)` uses a leading `+` or `~` sibling combinator.
+    pub has_sibling_has: bool,
+    /// True if a compound containing `:has(...)` precedes a descendant/child combinator.
+    pub has_propagates_to_subtree: bool,
+    /// True if a compound containing `:has(...)` precedes a sibling combinator.
+    pub has_propagates_to_siblings: bool,
     pub has_structural_pseudos: bool,
 }
 
 impl CombinatorDeps {
     pub fn clear(&mut self) {
-        self.ancestor_pseudos = PseudoState::empty();
-        self.ancestor_classes.clear();
-        self.ancestor_ids.clear();
-        self.ancestor_attrs.clear();
-        self.sibling_pseudos = PseudoState::empty();
-        self.sibling_classes.clear();
-        self.sibling_ids.clear();
-        self.sibling_attrs.clear();
+        self.ancestor.clear();
+        self.sibling.clear();
+        self.has.clear();
+        self.has_any_sibling = false;
         self.sibling_propagates_to_subtree = false;
-        self.has_pseudos = PseudoState::empty();
-        self.has_classes.clear();
-        self.has_ids.clear();
-        self.has_attrs.clear();
+        self.has_any_has = false;
+        self.has_sibling_has = false;
+        self.has_propagates_to_subtree = false;
+        self.has_propagates_to_siblings = false;
         self.has_structural_pseudos = false;
+    }
+
+    #[inline]
+    pub fn flags_for_id(&self, id: &str) -> MutationFlags {
+        MutationFlags {
+            ancestor: self.ancestor.ids.contains(id),
+            sibling: self.sibling.ids.contains(id),
+            has: self.has.ids.contains(id),
+        }
+    }
+
+    #[inline]
+    pub fn flags_for_class(&self, cls: &str) -> MutationFlags {
+        MutationFlags {
+            ancestor: self.ancestor.classes.contains(cls),
+            sibling: self.sibling.classes.contains(cls),
+            has: self.has.classes.contains(cls),
+        }
+    }
+
+    #[inline]
+    pub fn flags_for_attr(&self, attr: &str) -> MutationFlags {
+        MutationFlags {
+            ancestor: self.ancestor.attrs.contains(attr),
+            sibling: self.sibling.attrs.contains(attr),
+            has: self.has.attrs.contains(attr),
+        }
+    }
+
+    #[inline]
+    pub fn flags_for_pseudo(&self, delta: PseudoState) -> MutationFlags {
+        MutationFlags {
+            ancestor: delta.intersects(self.ancestor.pseudos),
+            sibling: delta.intersects(self.sibling.pseudos),
+            has: delta.intersects(self.has.pseudos),
+        }
     }
 
     /// Record ancestor, sibling, and `:has()` dependencies from `selector`.
@@ -70,24 +142,25 @@ impl CombinatorDeps {
                 &selector.tail[idx - 1].1
             };
             let comb = selector.tail[idx].0;
+            if compound_contains_has(compound) {
+                for &(c, _) in &selector.tail[idx..] {
+                    match c {
+                        Combinator::Descendant | Combinator::Child => {
+                            self.has_propagates_to_subtree = true;
+                        }
+                        Combinator::NextSibling | Combinator::SubsequentSibling => {
+                            self.has_propagates_to_siblings = true;
+                        }
+                    }
+                }
+            }
             match comb {
                 Combinator::Descendant | Combinator::Child => {
-                    collect_compound_features(
-                        compound,
-                        &mut self.ancestor_pseudos,
-                        &mut self.ancestor_classes,
-                        &mut self.ancestor_ids,
-                        &mut self.ancestor_attrs,
-                    );
+                    collect_compound_features(compound, &mut self.ancestor);
                 }
                 Combinator::NextSibling | Combinator::SubsequentSibling => {
-                    collect_compound_features(
-                        compound,
-                        &mut self.sibling_pseudos,
-                        &mut self.sibling_classes,
-                        &mut self.sibling_ids,
-                        &mut self.sibling_attrs,
-                    );
+                    self.has_any_sibling = true;
+                    collect_compound_features(compound, &mut self.sibling);
                     if selector.tail[idx + 1..]
                         .iter()
                         .any(|(c, _)| matches!(c, Combinator::Descendant | Combinator::Child))
@@ -120,14 +193,19 @@ impl CombinatorDeps {
                         }
                     }
                     PseudoClass::Has(rels) => {
+                        self.has_any_has = true;
                         for rel in rels {
-                            collect_complex_features(
-                                &rel.selector,
-                                &mut self.has_pseudos,
-                                &mut self.has_classes,
-                                &mut self.has_ids,
-                                &mut self.has_attrs,
-                            );
+                            if matches!(
+                                rel.leading,
+                                Combinator::NextSibling | Combinator::SubsequentSibling
+                            ) {
+                                self.has_sibling_has = true;
+                            }
+                            collect_complex_features(&rel.selector, &mut self.has);
+                            self.scan_compound_for_has_and_structural(&rel.selector.head);
+                            for (_, comp) in &rel.selector.tail {
+                                self.scan_compound_for_has_and_structural(comp);
+                            }
                         }
                     }
                     _ => {}
@@ -137,62 +215,71 @@ impl CombinatorDeps {
     }
 }
 
-fn collect_complex_features(
-    sel: &ComplexSelector,
-    pseudos: &mut PseudoState,
-    classes: &mut FxHashSet<String>,
-    ids: &mut FxHashSet<String>,
-    attrs: &mut FxHashSet<String>,
-) {
-    collect_compound_features(&sel.head, pseudos, classes, ids, attrs);
+fn compound_contains_has(compound: &CompoundSelector) -> bool {
+    compound.simples.iter().any(|simple| match simple {
+        SimpleSelector::PseudoClass(PseudoClass::Has(_)) => true,
+        SimpleSelector::PseudoClass(
+            PseudoClass::Not(list) | PseudoClass::Is(list) | PseudoClass::Where(list),
+        ) => list.iter().any(|sel| {
+            compound_contains_has(&sel.head)
+                || sel.tail.iter().any(|(_, c)| compound_contains_has(c))
+        }),
+        _ => false,
+    })
+}
+
+fn collect_complex_features(sel: &ComplexSelector, set: &mut FeatureSet) {
+    collect_compound_features(&sel.head, set);
     for (_, comp) in &sel.tail {
-        collect_compound_features(comp, pseudos, classes, ids, attrs);
+        collect_compound_features(comp, set);
     }
 }
 
-fn collect_compound_features(
-    compound: &CompoundSelector,
-    pseudos: &mut PseudoState,
-    classes: &mut FxHashSet<String>,
-    ids: &mut FxHashSet<String>,
-    attrs: &mut FxHashSet<String>,
-) {
+fn collect_compound_features(compound: &CompoundSelector, set: &mut FeatureSet) {
     for simple in &compound.simples {
         match simple {
             SimpleSelector::Class(c) => {
-                classes.insert(c.clone());
+                set.classes.insert(c.clone());
             }
             SimpleSelector::Id(id) => {
-                ids.insert(id.clone());
+                set.ids.insert(id.clone());
+            }
+            SimpleSelector::Tag(tag) => {
+                set.tags.insert(tag.clone());
             }
             SimpleSelector::Attribute { name, .. } => {
-                attrs.insert(name.clone());
+                set.attrs.insert(name.clone());
             }
             SimpleSelector::PseudoClass(pc) => match pc {
-                PseudoClass::Hover => *pseudos |= PseudoState::HOVER,
-                PseudoClass::Focus => *pseudos |= PseudoState::FOCUS,
+                PseudoClass::Hover => set.pseudos |= PseudoState::HOVER,
+                PseudoClass::Focus => set.pseudos |= PseudoState::FOCUS,
                 PseudoClass::FocusWithin => {
-                    *pseudos |= PseudoState::FOCUS_WITHIN | PseudoState::FOCUS;
+                    set.pseudos |= PseudoState::FOCUS_WITHIN | PseudoState::FOCUS;
                 }
-                PseudoClass::FocusVisible => *pseudos |= PseudoState::FOCUS_VISIBLE,
-                PseudoClass::Active => *pseudos |= PseudoState::ACTIVE,
+                PseudoClass::FocusVisible => set.pseudos |= PseudoState::FOCUS_VISIBLE,
+                PseudoClass::Active => set.pseudos |= PseudoState::ACTIVE,
                 PseudoClass::Disabled | PseudoClass::Enabled => {
-                    *pseudos |= PseudoState::DISABLED;
-                    attrs.insert("disabled".to_string());
+                    set.pseudos |= PseudoState::DISABLED;
+                    set.attrs.insert("disabled".to_string());
                 }
-                PseudoClass::Checked => *pseudos |= PseudoState::CHECKED,
-                PseudoClass::ReadOnly => *pseudos |= PseudoState::READ_ONLY,
-                PseudoClass::PlaceholderShown => *pseudos |= PseudoState::PLACEHOLDER_SHOWN,
-                PseudoClass::Link => *pseudos |= PseudoState::LINK,
-                PseudoClass::Visited => *pseudos |= PseudoState::VISITED,
+                PseudoClass::Checked => set.pseudos |= PseudoState::CHECKED,
+                PseudoClass::ReadOnly => set.pseudos |= PseudoState::READ_ONLY,
+                PseudoClass::PlaceholderShown => set.pseudos |= PseudoState::PLACEHOLDER_SHOWN,
+                PseudoClass::Link => set.pseudos |= PseudoState::LINK,
+                PseudoClass::Visited => set.pseudos |= PseudoState::VISITED,
                 PseudoClass::Not(list) | PseudoClass::Is(list) | PseudoClass::Where(list) => {
                     for sub in list {
-                        collect_complex_features(sub, pseudos, classes, ids, attrs);
+                        collect_complex_features(sub, set);
+                    }
+                }
+                PseudoClass::Has(rels) => {
+                    for rel in rels {
+                        collect_complex_features(&rel.selector, set);
                     }
                 }
                 _ => {}
             },
-            SimpleSelector::Universal | SimpleSelector::Tag(_) => {}
+            SimpleSelector::Universal | SimpleSelector::NestingParent => {}
         }
     }
 }
@@ -228,6 +315,7 @@ pub(crate) struct RuleIndex {
     pub font_faces: Vec<FontFaceRule>,
     pub combinators: CombinatorDeps,
     pub layer_ranks: FxHashMap<LayerPath, u32>,
+    pub has_media_gated_layers: bool,
 }
 
 impl RuleIndex {
@@ -241,26 +329,57 @@ impl RuleIndex {
         self.font_faces.clear();
         self.combinators.clear();
         self.layer_ranks.clear();
+        self.has_media_gated_layers = false;
     }
 
     /// Rebuild the entire index from `sheets` (in document sheet order),
-    /// computing global Cascade Level 5 post-order layer ranks and combinator
-    /// dirty-pruning tables.
-    pub fn rebuild(&mut self, sheets: &[StoredSheet]) {
+    /// computing global Cascade Level 5 post-order layer ranks (gating `@layer`
+    /// inside `@media` against `env`) and combinator dirty-pruning tables.
+    pub fn rebuild(&mut self, sheets: &[StoredSheet], env: &MediaEnv) {
         self.clear();
 
-        // 1. Register all declared layers in document order across all stylesheets.
+        // 1. Register all declared layers in exact document order across all stylesheets,
+        //    gating declarations inside `@media` blocks so non-matching `@media` cannot
+        //    declare global layer order.
         let mut registry = LayerRegistry::new();
         for stored in sheets {
-            for decl_path in &stored.sheet.layer_decls {
-                let scoped = scope_layer_path(stored.order, decl_path);
-                registry.register(&scoped);
-            }
-            for rule in &stored.sheet.rules {
+            let decls = &stored.sheet.layer_decls;
+            let mut di = 0usize;
+            for (r_idx, rule) in stored.sheet.rules.iter().enumerate() {
+                while di < decls.len() && decls[di].rule_pos <= r_idx {
+                    let ld = &decls[di];
+                    di += 1;
+                    if !ld.media.is_empty() {
+                        self.has_media_gated_layers = true;
+                        if !ld.media.iter().all(|mql| mql.matches(env)) {
+                            continue;
+                        }
+                    }
+                    let scoped = scope_layer_path(stored.order, &ld.path);
+                    registry.register(&scoped);
+                }
                 if !rule.layer.is_empty() {
+                    if !rule.media.is_empty() {
+                        self.has_media_gated_layers = true;
+                        if !rule.media.iter().all(|mql| mql.matches(env)) {
+                            continue;
+                        }
+                    }
                     let scoped = scope_layer_path(stored.order, &rule.layer);
                     registry.register(&scoped);
                 }
+            }
+            while di < decls.len() {
+                let ld = &decls[di];
+                di += 1;
+                if !ld.media.is_empty() {
+                    self.has_media_gated_layers = true;
+                    if !ld.media.iter().all(|mql| mql.matches(env)) {
+                        continue;
+                    }
+                }
+                let scoped = scope_layer_path(stored.order, &ld.path);
+                registry.register(&scoped);
             }
         }
         self.layer_ranks = registry.compute_ranks();

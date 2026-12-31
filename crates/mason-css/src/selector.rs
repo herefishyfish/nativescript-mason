@@ -144,6 +144,8 @@ impl AnPlusB {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SimpleSelector {
     Universal,
+    /// CSS Nesting `&` selector placeholder before parent expansion.
+    NestingParent,
     /// Normalized tag name (ASCII lowercase, hyphens stripped).
     Tag(String),
     Id(String),
@@ -278,7 +280,7 @@ fn compound_specificity(c: &CompoundSelector) -> Specificity {
     let mut spec = Specificity::zero();
     for s in &c.simples {
         spec = spec.add(match s {
-            SimpleSelector::Universal => Specificity::zero(),
+            SimpleSelector::Universal | SimpleSelector::NestingParent => Specificity::zero(),
             SimpleSelector::Tag(_) => Specificity(0, 0, 1),
             SimpleSelector::Id(_) => Specificity(1, 0, 0),
             SimpleSelector::Class(_) | SimpleSelector::Attribute { .. } => Specificity(0, 1, 0),
@@ -310,6 +312,12 @@ pub trait MatchElement {
     fn pseudo_state(&self, id: Self::Id) -> PseudoState;
     fn parent(&self, id: Self::Id) -> Option<Self::Id>;
     fn prev_element_sibling(&self, id: Self::Id) -> Option<Self::Id>;
+    fn next_element_sibling(&self, id: Self::Id) -> Option<Self::Id> {
+        let pid = self.parent(id)?;
+        let siblings = self.children(pid);
+        let pos = siblings.iter().position(|&c| c == id)?;
+        siblings.get(pos + 1).copied()
+    }
     fn has_children(&self, id: Self::Id) -> bool;
     fn children(&self, id: Self::Id) -> &[Self::Id];
     fn child_index_and_count(&self, id: Self::Id) -> (i32, i32);
@@ -410,7 +418,7 @@ pub fn matches_compound<E: MatchElement>(
 
 fn matches_simple<E: MatchElement>(dom: &E, node: E::Id, simple: &SimpleSelector) -> bool {
     match simple {
-        SimpleSelector::Universal => true,
+        SimpleSelector::Universal | SimpleSelector::NestingParent => true,
         SimpleSelector::Tag(t) => tags_match_normalized(dom.tag_name(node), t),
         SimpleSelector::Id(id) => dom.element_id(node) == Some(id.as_str()),
         SimpleSelector::Class(c) => dom.has_class(node, c),
@@ -526,19 +534,64 @@ fn matches_pseudo<E: MatchElement>(dom: &E, node: E::Id, pc: &PseudoClass) -> bo
 }
 
 fn matches_has<E: MatchElement>(dom: &E, anchor: E::Id, rel: &RelativeSelector) -> bool {
-    match rel.leading {
-        Combinator::Child => dom
-            .children(anchor)
-            .iter()
-            .any(|&child| matches_complex(dom, child, &rel.selector)),
-        Combinator::Descendant => has_descendant(dom, anchor, &rel.selector),
-        Combinator::NextSibling | Combinator::SubsequentSibling => false,
+    match_relative_ltr(dom, anchor, rel, 0)
+}
+
+/// Match a `:has(...)` relative selector strictly forward from `anchor` (`:scope`),
+/// supporting arbitrary `>`, ` `, `+`, `~` chains without ever escaping above `anchor`.
+fn match_relative_ltr<E: MatchElement>(
+    dom: &E,
+    current: E::Id,
+    rel: &RelativeSelector,
+    step_idx: usize,
+) -> bool {
+    let (combinator, compound) = if step_idx == 0 {
+        (rel.leading, &rel.selector.head)
+    } else if let Some(&(c, ref comp)) = rel.selector.tail.get(step_idx - 1) {
+        (c, comp)
+    } else {
+        return true;
+    };
+    let is_last = step_idx == rel.selector.tail.len();
+
+    match combinator {
+        Combinator::Child => dom.children(current).iter().any(|&child| {
+            matches_compound(dom, child, compound)
+                && (is_last || match_relative_ltr(dom, child, rel, step_idx + 1))
+        }),
+        Combinator::Descendant => has_descendant_step(dom, current, compound, rel, step_idx, is_last),
+        Combinator::NextSibling => dom.next_element_sibling(current).is_some_and(|next| {
+            matches_compound(dom, next, compound)
+                && (is_last || match_relative_ltr(dom, next, rel, step_idx + 1))
+        }),
+        Combinator::SubsequentSibling => {
+            let mut cur = dom.next_element_sibling(current);
+            while let Some(sib) = cur {
+                if matches_compound(dom, sib, compound)
+                    && (is_last || match_relative_ltr(dom, sib, rel, step_idx + 1))
+                {
+                    return true;
+                }
+                cur = dom.next_element_sibling(sib);
+            }
+            false
+        }
     }
 }
 
-fn has_descendant<E: MatchElement>(dom: &E, parent: E::Id, sel: &ComplexSelector) -> bool {
+fn has_descendant_step<E: MatchElement>(
+    dom: &E,
+    parent: E::Id,
+    compound: &CompoundSelector,
+    rel: &RelativeSelector,
+    step_idx: usize,
+    is_last: bool,
+) -> bool {
     for &child in dom.children(parent) {
-        if matches_complex(dom, child, sel) || has_descendant(dom, child, sel) {
+        if (matches_compound(dom, child, compound)
+            && (is_last || match_relative_ltr(dom, child, rel, step_idx + 1)))
+            || has_descendant_step(dom, child, compound, rel, step_idx, is_last)
+        {
             return true;
         }
     }
