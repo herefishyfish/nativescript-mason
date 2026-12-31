@@ -364,6 +364,7 @@ public class TextEngine: NSObject {
     }
     set {
       // Remove all existing children
+      let hadNonTextChild = node.children.contains { !($0 is MasonTextNode) }
       node.clearItems()
       node.children.removeAll()
       
@@ -383,8 +384,12 @@ public class TextEngine: NSObject {
         mason_node_remove_children(node.mason.nativePtr, ptr)
       }
       
-      invalidateInlineSegments()
-      (node.view as? MasonElement)?.requestLayout()
+      if hadNonTextChild {
+        invalidateInlineSegments()
+        (node.view as? MasonElement)?.requestLayout()
+      } else {
+        invalidate()
+      }
     }
   }
   
@@ -463,7 +468,7 @@ public class TextEngine: NSObject {
       // Visual-only change: rebuild spans and redraw without triggering a
       // full layout recompute that would shift sibling views.
       updateStyleOnTextNodes()
-      invalidate()
+      invalidateForRepaint()
     }
   }
 
@@ -1416,6 +1421,40 @@ public class TextEngine: NSObject {
   
   
   
+  /// True when this text box has explicit definite width and height (not `auto`),
+  /// has already been laid out, contains only plain text runs, and is not flattened
+  /// inside a parent text container. Content or style changes in this case cannot
+  /// alter the box's size, so a repaint suffices without dirtying Taffy layout.
+  private var canRepaintWithoutRelayout: Bool {
+    guard node.isLayoutValid,
+          !node.isAnonymous,
+          node.layoutParent?.isTextHost != true,
+          let view = node.view,
+          view.bounds.width > 0, view.bounds.height > 0,
+          style.isValueInitialized
+    else { return false }
+    let wt = style.getInt8(StyleKeys.WIDTH_TYPE)
+    let ht = style.getInt8(StyleKeys.HEIGHT_TYPE)
+    // 1 = Points, 2 = Percent (definite dimensions independent of text intrinsic size)
+    guard (wt == 1 || wt == 2) && (ht == 1 || ht == 2) else { return false }
+    return node.children.allSatisfy { $0 is MasonTextNode }
+  }
+
+  /// Drops cached attributed strings / framesetter and queues a redraw without
+  /// dirtying the Taffy layout tree or scheduling a root layout pass.
+  func invalidateForRepaint() {
+    invalidateInlineSegments(false)
+    if let parentContainer = node.layoutParent?.textHost {
+      parentContainer.engine.invalidateForRepaint()
+    }
+    if let text = node.view as? MasonText {
+      text.textLayer.setNeedsDisplay()
+      text.setNeedsDisplay()
+    } else {
+      node.view?.setNeedsDisplay()
+    }
+  }
+
   /// Mark segments as needing rebuild.
   /// Propagates upward to any parent TextContainer so flattened ancestors also
   /// discard their cached attributed strings and don't return stale content.
@@ -1434,6 +1473,10 @@ public class TextEngine: NSObject {
   }
   
   func invalidate() {
+    if canRepaintWithoutRelayout {
+      invalidateForRepaint()
+      return
+    }
     invalidateInlineSegments()
     (node.view as? MasonElement)?.requestLayout()
   }

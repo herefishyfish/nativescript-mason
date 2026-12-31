@@ -167,14 +167,8 @@ fn new_scroller(content: &gtk::Widget) -> gtk::ScrolledWindow {
     scrolled
 }
 
-/// A vertical scroller around a Mason element.
-#[no_mangle]
-pub unsafe extern "C" fn mason_gtk_scroll_new(content: W) -> W {
-    mason_gtk_init();
-    let Some(content) = widget(content) else {
-        return std::ptr::null_mut();
-    };
-    let scrolled = new_scroller(&content);
+pub(crate) fn create_scroll_window(content: &gtk::Widget) -> gtk::ScrolledWindow {
+    let scrolled = new_scroller(content);
     if let Some(el) = content.downcast_ref::<Element>() {
         crate::scroll::watch_wheel(&scrolled, el);
     }
@@ -196,7 +190,17 @@ pub unsafe extern "C" fn mason_gtk_scroll_new(content: W) -> W {
             }
         }
     });
-    scrolled.upcast::<gtk::Widget>().into_glib_ptr()
+    scrolled
+}
+
+/// A vertical scroller around a Mason element.
+#[no_mangle]
+pub unsafe extern "C" fn mason_gtk_scroll_new(content: W) -> W {
+    mason_gtk_init();
+    let Some(content) = widget(content) else {
+        return std::ptr::null_mut();
+    };
+    create_scroll_window(&content).upcast::<gtk::Widget>().into_glib_ptr()
 }
 
 #[no_mangle]
@@ -1576,4 +1580,95 @@ pub fn relayout_text() {
     for window in gtk::Window::list_toplevels() {
         walk(&window);
     }
+}
+
+// ---------------------------------------------------------------------------
+// MASON_BATCH_PROTOCOL v1 C FFI exports
+// ---------------------------------------------------------------------------
+
+#[no_mangle]
+pub extern "C" fn mason_linux_batch_version() -> u32 {
+    mason_core::batch::MASON_BATCH_VERSION as u32
+}
+
+#[no_mangle]
+pub extern "C" fn mason_linux_batch_new() -> *mut crate::batch::BatchContext {
+    mason_gtk_init();
+    Box::into_raw(Box::new(crate::batch::BatchContext::new()))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mason_linux_batch_destroy(ctx: *mut crate::batch::BatchContext) {
+    if !ctx.is_null() {
+        drop(Box::from_raw(ctx));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mason_linux_batch_exec(
+    ctx: *mut crate::batch::BatchContext,
+    cmd_ptr: *const u8,
+    cmd_len: usize,
+    str_ptr: *const u8,
+    str_len: usize,
+) -> i32 {
+    if ctx.is_null() || (cmd_len > 0 && cmd_ptr.is_null()) || (str_len > 0 && str_ptr.is_null()) {
+        return -1;
+    }
+    let cmds = if cmd_len == 0 {
+        &[][..]
+    } else {
+        std::slice::from_raw_parts(cmd_ptr, cmd_len)
+    };
+    let strings = if str_len == 0 {
+        &[][..]
+    } else {
+        std::slice::from_raw_parts(str_ptr, str_len)
+    };
+    (*ctx).exec(cmds, strings)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mason_linux_batch_widget(
+    ctx: *mut crate::batch::BatchContext,
+    node_id: u32,
+) -> W {
+    if ctx.is_null() {
+        return std::ptr::null_mut();
+    }
+    (*ctx)
+        .widget(node_id)
+        .map_or(std::ptr::null_mut(), |w| w.as_ptr())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mason_linux_batch_register_foreign(
+    ctx: *mut crate::batch::BatchContext,
+    node_id: u32,
+    w: W,
+) -> bool {
+    if ctx.is_null() {
+        return false;
+    }
+    let Some(w) = widget(w) else {
+        return false;
+    };
+    (*ctx).register_foreign(node_id, w);
+    true
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mason_linux_batch_get_rect(
+    ctx: *mut crate::batch::BatchContext,
+    node_id: u32,
+    out_xywh4: *mut f32,
+) -> bool {
+    if ctx.is_null() || out_xywh4.is_null() {
+        return false;
+    }
+    let Some(rect) = (*ctx).get_rect(node_id) else {
+        return false;
+    };
+    std::ptr::copy_nonoverlapping(rect.as_ptr(), out_xywh4, 4);
+    true
 }
