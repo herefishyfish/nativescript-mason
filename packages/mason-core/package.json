@@ -1,0 +1,14 @@
+{
+  "name": "@triniwiz/mason-core",
+  "version": "1.0.0-rc.17",
+  "description": "Zero-dependency TypeScript core for MasonKit layout, style buffers, CSS math/shorthands/interpolation, and MASON_BATCH_PROTOCOL v1 encoder",
+  "main": "index.ts",
+  "types": "index.ts",
+  "exports": {
+    ".": "./index.ts",
+    "./*": "./*.ts",
+    "./container-rules": "./container-rules.js"
+  },
+  "license": "Apache-2.0",
+  "dependencies": {}
+}
