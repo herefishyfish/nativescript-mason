@@ -4,6 +4,7 @@ import {
   MASON_BATCH_HEADER_SIZE,
   MASON_BATCH_MAGIC,
   MASON_BATCH_VERSION,
+  MasonBatchAriaProp,
   MasonBatchEncoder,
   MasonBatchEventMask,
   MasonBatchInputProp,
@@ -104,7 +105,7 @@ describe('MASON_BATCH_PROTOCOL v1 encoder & decoder', () => {
     expect(enc.byteLength).toBe(252 + 12);
 
     // 0x0F OP_SET_ARIA (20B)
-    enc.setAria(1, 12, 'Submit button');
+    enc.setAria(1, MasonBatchAriaProp.ValueText, 'Submit button');
     expect(enc.byteLength).toBe(264 + 20);
 
     const { commands, strings, commandCount } = enc.finish();
@@ -145,7 +146,39 @@ describe('MASON_BATCH_PROTOCOL v1 encoder & decoder', () => {
     expect(decoded.commands[13]).toMatchObject({ opcode: MasonBatchOpcode.OP_SET_EVENT_MASK, nodeId: 1, eventMask: MasonBatchEventMask.TapClick | MasonBatchEventMask.Pointer | MasonBatchEventMask.Key });
     expect(decoded.commands[14]).toMatchObject({ opcode: MasonBatchOpcode.OP_LAYOUT_ROOT, nodeId: 1, availWidth: 390, availHeight: -1, dpiScale: 3 });
     expect(decoded.commands[15]).toMatchObject({ opcode: MasonBatchOpcode.OP_SET_PSEUDO_STATE, nodeId: 1, pseudoMask: 0x0007, reserved: 0 });
-    expect(decoded.commands[16]).toMatchObject({ opcode: MasonBatchOpcode.OP_SET_ARIA, nodeId: 1, propId: 12, reserved: 0, value: 'Submit button' });
+    expect(decoded.commands[16]).toMatchObject({ opcode: MasonBatchOpcode.OP_SET_ARIA, nodeId: 1, propId: MasonBatchAriaProp.ValueText, reserved: 0, value: 'Submit button' });
+  });
+
+  it('pins shared MasonBatchAriaProp numbering 1..12', () => {
+    expect(MasonBatchAriaProp.Label).toBe(1);
+    expect(MasonBatchAriaProp.Role).toBe(2);
+    expect(MasonBatchAriaProp.Checked).toBe(3);
+    expect(MasonBatchAriaProp.Disabled).toBe(4);
+    expect(MasonBatchAriaProp.Expanded).toBe(5);
+    expect(MasonBatchAriaProp.Hidden).toBe(6);
+    expect(MasonBatchAriaProp.Selected).toBe(7);
+    expect(MasonBatchAriaProp.Live).toBe(8);
+    expect(MasonBatchAriaProp.ValueMin).toBe(9);
+    expect(MasonBatchAriaProp.ValueMax).toBe(10);
+    expect(MasonBatchAriaProp.ValueNow).toBe(11);
+    expect(MasonBatchAriaProp.ValueText).toBe(12);
+
+    const enc = new MasonBatchEncoder();
+    enc.setAria(1, MasonBatchAriaProp.Label, 'Save');
+    enc.setAria(1, MasonBatchAriaProp.Role, 'button');
+    enc.setAria(1, MasonBatchAriaProp.Checked, 'true');
+    enc.setAria(1, MasonBatchAriaProp.Disabled, 'false');
+    enc.setAria(1, MasonBatchAriaProp.Expanded, 'true');
+    enc.setAria(1, MasonBatchAriaProp.Hidden, 'false');
+    enc.setAria(1, MasonBatchAriaProp.Selected, 'true');
+    enc.setAria(1, MasonBatchAriaProp.Live, 'polite');
+    enc.setAria(1, MasonBatchAriaProp.ValueMin, '0');
+    enc.setAria(1, MasonBatchAriaProp.ValueMax, '100');
+    enc.setAria(1, MasonBatchAriaProp.ValueNow, '50');
+    enc.setAria(1, MasonBatchAriaProp.ValueText, '50%');
+    const { commands, strings } = enc.finish();
+    const decoded = decodeMasonBatch(commands, strings);
+    expect(decoded.commands.map((c: any) => c.propId)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
   });
 
   it('pads OP_WRITE_STYLE_BYTES to 4-byte alignment with zero bytes for all lengths 0..9 and 920', () => {

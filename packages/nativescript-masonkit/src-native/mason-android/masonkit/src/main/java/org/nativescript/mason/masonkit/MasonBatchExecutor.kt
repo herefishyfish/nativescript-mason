@@ -291,6 +291,13 @@ class MasonBatchExecutor(initialCapacity: Int = 64) {
               ViewCompat.setAccessibilityHeading(view, value.equals("heading", ignoreCase = true))
             }
           }
+          ARIA_CHECKED -> node?.htmlAttributes?.put("aria-checked", value)
+          ARIA_DISABLED -> {
+            val disabled = value.equals("true", ignoreCase = true) || value == "1"
+            view?.isEnabled = !disabled
+            node?.htmlAttributes?.put("aria-disabled", value)
+          }
+          ARIA_EXPANDED -> node?.htmlAttributes?.put("aria-expanded", value)
           ARIA_HIDDEN -> {
             if (view != null) {
               val hidden = value.equals("true", ignoreCase = true) || value == "1"
@@ -301,6 +308,7 @@ class MasonBatchExecutor(initialCapacity: Int = 64) {
               }
             }
           }
+          ARIA_SELECTED -> view?.isSelected = value.equals("true", ignoreCase = true) || value == "1"
           ARIA_LIVE -> {
             if (view != null) {
               val mode = when (value.lowercase()) {
@@ -311,18 +319,15 @@ class MasonBatchExecutor(initialCapacity: Int = 64) {
               ViewCompat.setAccessibilityLiveRegion(view, mode)
             }
           }
-          ARIA_HINT, ARIA_VALUE_TEXT -> {
+          ARIA_VALUE_MIN -> node?.htmlAttributes?.put("aria-valuemin", value)
+          ARIA_VALUE_MAX -> node?.htmlAttributes?.put("aria-valuemax", value)
+          ARIA_VALUE_NOW -> node?.htmlAttributes?.put("aria-valuenow", value)
+          ARIA_VALUE_TEXT -> {
+            node?.htmlAttributes?.put("aria-valuetext", value)
             if (view != null) {
               ViewCompat.setStateDescription(view, value)
             }
           }
-          ARIA_DISABLED -> {
-            val disabled = value.equals("true", ignoreCase = true) || value == "1"
-            view?.isEnabled = !disabled
-          }
-          ARIA_EXPANDED -> node?.htmlAttributes?.put("aria-expanded", value)
-          ARIA_CHECKED -> node?.htmlAttributes?.put("aria-checked", value)
-          ARIA_SELECTED -> view?.isSelected = value.equals("true", ignoreCase = true) || value == "1"
           else -> node?.htmlAttributes?.put("aria-$propId", value)
         }
       }
@@ -921,17 +926,19 @@ class MasonBatchExecutor(initialCapacity: Int = 64) {
     const val EVENT_LAYOUT: Int = 1 shl 6
     const val EVENT_KEY: Int = 1 shl 7
 
-    // ARIA prop IDs
+    // ARIA prop IDs (shared MasonBatchAriaProp v1)
     const val ARIA_LABEL: Int = 1
     const val ARIA_ROLE: Int = 2
-    const val ARIA_HIDDEN: Int = 3
-    const val ARIA_LIVE: Int = 4
-    const val ARIA_HINT: Int = 5
-    const val ARIA_DISABLED: Int = 6
-    const val ARIA_EXPANDED: Int = 7
-    const val ARIA_CHECKED: Int = 8
-    const val ARIA_SELECTED: Int = 9
-    const val ARIA_VALUE_TEXT: Int = 10
+    const val ARIA_CHECKED: Int = 3
+    const val ARIA_DISABLED: Int = 4
+    const val ARIA_EXPANDED: Int = 5
+    const val ARIA_HIDDEN: Int = 6
+    const val ARIA_SELECTED: Int = 7
+    const val ARIA_LIVE: Int = 8
+    const val ARIA_VALUE_MIN: Int = 9
+    const val ARIA_VALUE_MAX: Int = 10
+    const val ARIA_VALUE_NOW: Int = 11
+    const val ARIA_VALUE_TEXT: Int = 12
 
     // Error status codes
     const val ERR_INVALID_HEADER: Int = -1

@@ -238,25 +238,41 @@ namespace
         return json;
     }
 
+    enum AriaProp : uint16_t
+    {
+        kAriaLabel = 1,
+        kAriaRole = 2,
+        kAriaChecked = 3,
+        kAriaDisabled = 4,
+        kAriaExpanded = 5,
+        kAriaHidden = 6,
+        kAriaSelected = 7,
+        kAriaLive = 8,
+        kAriaValueMin = 9,
+        kAriaValueMax = 10,
+        kAriaValueNow = 11,
+        kAriaValueText = 12,
+    };
+
     winrt::hstring AriaAttrName(uint16_t propId)
     {
         switch (propId)
         {
-        case 1: return L"role";
-        case 2: return L"aria-label";
-        case 3: return L"aria-labelledby";
-        case 4: return L"aria-describedby";
-        case 5: return L"aria-hidden";
-        case 6: return L"aria-disabled";
-        case 7: return L"aria-checked";
-        case 8: return L"aria-selected";
-        case 9: return L"aria-expanded";
-        case 10: return L"aria-pressed";
-        case 11: return L"aria-live";
-        case 12: return L"aria-valuenow";
-        case 13: return L"aria-valuemin";
-        case 14: return L"aria-valuemax";
-        case 15: return L"aria-valuetext";
+        case kAriaLabel: return L"aria-label";
+        case kAriaRole: return L"role";
+        case kAriaChecked: return L"aria-checked";
+        case kAriaDisabled: return L"aria-disabled";
+        case kAriaExpanded: return L"aria-expanded";
+        case kAriaHidden: return L"aria-hidden";
+        case kAriaSelected: return L"aria-selected";
+        case kAriaLive: return L"aria-live";
+        case kAriaValueMin: return L"aria-valuemin";
+        case kAriaValueMax: return L"aria-valuemax";
+        case kAriaValueNow: return L"aria-valuenow";
+        case kAriaValueText: return L"aria-valuetext";
+        case 13: return L"aria-labelledby";
+        case 14: return L"aria-describedby";
+        case 15: return L"aria-pressed";
         case 16: return L"aria-level";
         case 17: return L"aria-posinset";
         case 18: return L"aria-setsize";

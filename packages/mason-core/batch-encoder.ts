@@ -86,6 +86,21 @@ export const enum MasonBatchEventMask {
   Key = 1 << 7,
 }
 
+export const enum MasonBatchAriaProp {
+  Label = 1,
+  Role = 2,
+  Checked = 3,
+  Disabled = 4,
+  Expanded = 5,
+  Hidden = 6,
+  Selected = 7,
+  Live = 8,
+  ValueMin = 9,
+  ValueMax = 10,
+  ValueNow = 11,
+  ValueText = 12,
+}
+
 export interface MasonBatchResult {
   commands: Uint8Array;
   strings: Uint8Array;
@@ -419,7 +434,7 @@ export class MasonBatchEncoder {
   }
 
   /** 0x0F OP_SET_ARIA (20B) */
-  setAria(nodeId: number, propId: number, value: string, flags = 0, extra = 0): this {
+  setAria(nodeId: number, propId: MasonBatchAriaProp | number, value: string, flags = 0, extra = 0): this {
     const { offset, length } = this.internString(value);
     this.ensureCmd(20);
     this.writeRecordHeader(MasonBatchOpcode.OP_SET_ARIA, nodeId, flags, extra);

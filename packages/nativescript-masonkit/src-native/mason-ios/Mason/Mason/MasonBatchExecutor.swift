@@ -650,20 +650,42 @@ public class MasonBatchExecutor: NSObject {
       case "none", "presentation": view.accessibilityTraits = .none
       default: break
       }
-    case 3: // aria-hidden
-      view.accessibilityElementsHidden = (value == "true")
-    case 4: // aria-description
-      view.accessibilityHint = value.isEmpty ? nil : value
-    case 10, 11: // aria-valuenow / aria-valuetext
+    case 3: // aria-checked
+      if value == "true" || value == "1" {
+        view.accessibilityTraits.insert(.selected)
+      } else {
+        view.accessibilityTraits.remove(.selected)
+      }
+    case 4: // aria-disabled
+      if value == "true" || value == "1" {
+        view.accessibilityTraits.insert(.notEnabled)
+      } else {
+        view.accessibilityTraits.remove(.notEnabled)
+      }
+    case 5: // aria-expanded
+      break
+    case 6: // aria-hidden
+      view.accessibilityElementsHidden = (value == "true" || value == "1")
+    case 7: // aria-selected
+      if value == "true" || value == "1" {
+        view.accessibilityTraits.insert(.selected)
+      } else {
+        view.accessibilityTraits.remove(.selected)
+      }
+    case 8: // aria-live
+      break
+    case 9, 10: // aria-valuemin / aria-valuemax
+      break
+    case 11, 12: // aria-valuenow / aria-valuetext
       view.accessibilityValue = value.isEmpty ? nil : value
     default:
       break
     }
 #else
     switch propId {
-    case 1:
+    case 1: // aria-label
       view.setAccessibilityLabel(value.isEmpty ? nil : value)
-    case 2:
+    case 2: // role
       switch value.lowercased() {
       case "button": view.setAccessibilityRole(.button)
       case "link": view.setAccessibilityRole(.link)
@@ -672,11 +694,21 @@ public class MasonBatchExecutor: NSObject {
       case "text", "statictext": view.setAccessibilityRole(.staticText)
       default: break
       }
-    case 3:
-      view.setAccessibilityElement(value != "true")
-    case 4:
-      view.setAccessibilityHelp(value.isEmpty ? nil : value)
-    case 10, 11:
+    case 3: // aria-checked
+      view.setAccessibilityValue(value.isEmpty ? nil : value)
+    case 4: // aria-disabled
+      view.setAccessibilityEnabled(!(value == "true" || value == "1"))
+    case 5: // aria-expanded
+      view.setAccessibilityExpanded(value == "true" || value == "1")
+    case 6: // aria-hidden
+      view.setAccessibilityElement(!(value == "true" || value == "1"))
+    case 7: // aria-selected
+      view.setAccessibilitySelected(value == "true" || value == "1")
+    case 8: // aria-live
+      break
+    case 9, 10: // aria-valuemin / aria-valuemax
+      break
+    case 11, 12: // aria-valuenow / aria-valuetext
       view.setAccessibilityValue(value.isEmpty ? nil : value)
     default:
       break

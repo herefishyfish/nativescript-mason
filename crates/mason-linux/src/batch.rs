@@ -12,7 +12,7 @@ use crate::textnode::TextNode;
 use gtk::glib;
 use gtk::prelude::*;
 use mason_core::batch::{
-    commit_state_u128, BatchCmd, BatchIter, BatchNodeKind, EVENT_MASK_FOCUS_BLUR,
+    commit_state_u128, BatchCmd, BatchIter, BatchNodeKind, MasonBatchAriaProp, EVENT_MASK_FOCUS_BLUR,
     EVENT_MASK_HOVER, EVENT_MASK_INPUT_CHANGE, EVENT_MASK_KEY, EVENT_MASK_LAYOUT,
     EVENT_MASK_POINTER, EVENT_MASK_SCROLL, EVENT_MASK_TAP_CLICK, INPUT_PROP_CHECKED,
     INPUT_PROP_DISABLED, INPUT_PROP_FOCUS, INPUT_PROP_MAX_LENGTH, INPUT_PROP_MULTILINE,
@@ -81,24 +81,7 @@ const EVENT_MASK_GROUPS: [(u32, &[&str]); 8] = [
 ];
 
 fn aria_prop_name(prop_id: u16) -> Option<&'static str> {
-    match prop_id {
-        1 => Some("aria-label"),
-        2 => Some("role"),
-        3 => Some("aria-hidden"),
-        4 => Some("aria-description"),
-        5 => Some("aria-live"),
-        6 => Some("aria-expanded"),
-        7 => Some("aria-selected"),
-        8 => Some("aria-checked"),
-        9 => Some("aria-disabled"),
-        10 => Some("aria-valuenow"),
-        11 => Some("aria-valuetext"),
-        12 => Some("aria-valuemin"),
-        13 => Some("aria-valuemax"),
-        14 => Some("aria-required"),
-        15 => Some("aria-invalid"),
-        _ => None,
-    }
+    MasonBatchAriaProp::from_u16(prop_id).map(MasonBatchAriaProp::as_attr_name)
 }
 
 impl BatchContext {

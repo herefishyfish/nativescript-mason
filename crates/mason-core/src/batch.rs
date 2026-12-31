@@ -103,6 +103,76 @@ pub const EVENT_MASK_SCROLL: u32 = 1 << 5;
 pub const EVENT_MASK_LAYOUT: u32 = 1 << 6;
 pub const EVENT_MASK_KEY: u32 = 1 << 7;
 
+/// `OP_SET_ARIA` `prop_id` values shared across all platforms (`MASON_BATCH_PROTOCOL v1`).
+#[repr(u16)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MasonBatchAriaProp {
+    Label = 1,
+    Role = 2,
+    Checked = 3,
+    Disabled = 4,
+    Expanded = 5,
+    Hidden = 6,
+    Selected = 7,
+    Live = 8,
+    ValueMin = 9,
+    ValueMax = 10,
+    ValueNow = 11,
+    ValueText = 12,
+}
+
+impl MasonBatchAriaProp {
+    #[inline]
+    pub const fn from_u16(v: u16) -> Option<Self> {
+        match v {
+            1 => Some(Self::Label),
+            2 => Some(Self::Role),
+            3 => Some(Self::Checked),
+            4 => Some(Self::Disabled),
+            5 => Some(Self::Expanded),
+            6 => Some(Self::Hidden),
+            7 => Some(Self::Selected),
+            8 => Some(Self::Live),
+            9 => Some(Self::ValueMin),
+            10 => Some(Self::ValueMax),
+            11 => Some(Self::ValueNow),
+            12 => Some(Self::ValueText),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub const fn as_attr_name(self) -> &'static str {
+        match self {
+            Self::Label => "aria-label",
+            Self::Role => "role",
+            Self::Checked => "aria-checked",
+            Self::Disabled => "aria-disabled",
+            Self::Expanded => "aria-expanded",
+            Self::Hidden => "aria-hidden",
+            Self::Selected => "aria-selected",
+            Self::Live => "aria-live",
+            Self::ValueMin => "aria-valuemin",
+            Self::ValueMax => "aria-valuemax",
+            Self::ValueNow => "aria-valuenow",
+            Self::ValueText => "aria-valuetext",
+        }
+    }
+}
+
+pub const ARIA_PROP_LABEL: u16 = MasonBatchAriaProp::Label as u16;
+pub const ARIA_PROP_ROLE: u16 = MasonBatchAriaProp::Role as u16;
+pub const ARIA_PROP_CHECKED: u16 = MasonBatchAriaProp::Checked as u16;
+pub const ARIA_PROP_DISABLED: u16 = MasonBatchAriaProp::Disabled as u16;
+pub const ARIA_PROP_EXPANDED: u16 = MasonBatchAriaProp::Expanded as u16;
+pub const ARIA_PROP_HIDDEN: u16 = MasonBatchAriaProp::Hidden as u16;
+pub const ARIA_PROP_SELECTED: u16 = MasonBatchAriaProp::Selected as u16;
+pub const ARIA_PROP_LIVE: u16 = MasonBatchAriaProp::Live as u16;
+pub const ARIA_PROP_VALUE_MIN: u16 = MasonBatchAriaProp::ValueMin as u16;
+pub const ARIA_PROP_VALUE_MAX: u16 = MasonBatchAriaProp::ValueMax as u16;
+pub const ARIA_PROP_VALUE_NOW: u16 = MasonBatchAriaProp::ValueNow as u16;
+pub const ARIA_PROP_VALUE_TEXT: u16 = MasonBatchAriaProp::ValueText as u16;
+
 /// Decode/validation error returned by [`BatchIter`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BatchError {
@@ -810,7 +880,32 @@ mod tests {
             }
         );
         assert_eq!(decoded[13], BatchCmd::SetPseudoState { node_id: 1, pseudo_mask: 0x0005 });
-        assert_eq!(decoded[14], BatchCmd::SetAria { node_id: 6, prop_id: 1, value: "Submit" });
+        assert_eq!(decoded[14], BatchCmd::SetAria { node_id: 6, prop_id: MasonBatchAriaProp::Label as u16, value: "Submit" });
+    }
+
+    #[test]
+    fn pins_shared_aria_prop_ids() {
+        let expected: [(u16, MasonBatchAriaProp, &str); 12] = [
+            (1, MasonBatchAriaProp::Label, "aria-label"),
+            (2, MasonBatchAriaProp::Role, "role"),
+            (3, MasonBatchAriaProp::Checked, "aria-checked"),
+            (4, MasonBatchAriaProp::Disabled, "aria-disabled"),
+            (5, MasonBatchAriaProp::Expanded, "aria-expanded"),
+            (6, MasonBatchAriaProp::Hidden, "aria-hidden"),
+            (7, MasonBatchAriaProp::Selected, "aria-selected"),
+            (8, MasonBatchAriaProp::Live, "aria-live"),
+            (9, MasonBatchAriaProp::ValueMin, "aria-valuemin"),
+            (10, MasonBatchAriaProp::ValueMax, "aria-valuemax"),
+            (11, MasonBatchAriaProp::ValueNow, "aria-valuenow"),
+            (12, MasonBatchAriaProp::ValueText, "aria-valuetext"),
+        ];
+        for (id, prop, attr) in expected {
+            assert_eq!(prop as u16, id);
+            assert_eq!(MasonBatchAriaProp::from_u16(id), Some(prop));
+            assert_eq!(prop.as_attr_name(), attr);
+        }
+        assert_eq!(MasonBatchAriaProp::from_u16(0), None);
+        assert_eq!(MasonBatchAriaProp::from_u16(13), None);
     }
 
     #[test]
