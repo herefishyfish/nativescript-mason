@@ -291,11 +291,20 @@ namespace
 
     void ApplyRestCss(
         mux::UIElement const& element,
+        ::CMason* masonPtr,
+        ::CMasonNode* nodePtr,
+        uint8_t* styleData,
+        uint64_t (&state)[2],
         std::string_view rest,
         uint32_t currentColor,
         float em,
         float rem)
     {
+        bool hasGrid = false;
+        std::string gAutoRows, gAutoCols, gCol, gColStart, gColEnd, gRow, gRowStart, gRowEnd, gTplRows, gTplCols, gArea, gTplAreas;
+        bool hasAutoRows = false, hasAutoCols = false, hasCol = false, hasColStart = false, hasColEnd = false;
+        bool hasRow = false, hasRowStart = false, hasRowEnd = false, hasTplRows = false, hasTplCols = false, hasArea = false, hasTplAreas = false;
+
         size_t pos = 0;
         while (pos < rest.size())
         {
@@ -365,12 +374,54 @@ namespace
             }
             else if (name == "background" || name == "background-image")
             {
-                native::Css::SetBackground(element, name == "background" ? 0 : 1, hval);
+                const double bgRes = native::Css::SetBackground(element, name == "background" ? 0 : 1, hval);
+                if (bgRes >= 4294967296.0 && styleData)
+                {
+                    const uint32_t argb = (bgRes >= 8589934592.0)
+                        ? currentColor
+                        : static_cast<uint32_t>(bgRes - 4294967296.0);
+                    std::memcpy(styleData + mason_style_keys::kBackgroundColor, &argb, sizeof(argb));
+                    styleData[mason_style_keys::kBackgroundColorState] = 1;
+                    styleData[mason_style_keys::kBackgroundColorType] = 0;
+                    state[0] |= (1ull << mason_state_keys::kBackgroundColor);
+                }
             }
             else if (name == "border-image")
             {
                 native::Css::SetBorderImage(element, hval);
             }
+            else if (name == "grid-auto-rows") { gAutoRows = std::string(value); hasAutoRows = hasGrid = true; }
+            else if (name == "grid-auto-columns") { gAutoCols = std::string(value); hasAutoCols = hasGrid = true; }
+            else if (name == "grid-column") { gCol = std::string(value); hasCol = hasGrid = true; }
+            else if (name == "grid-column-start") { gColStart = std::string(value); hasColStart = hasGrid = true; }
+            else if (name == "grid-column-end") { gColEnd = std::string(value); hasColEnd = hasGrid = true; }
+            else if (name == "grid-row") { gRow = std::string(value); hasRow = hasGrid = true; }
+            else if (name == "grid-row-start") { gRowStart = std::string(value); hasRowStart = hasGrid = true; }
+            else if (name == "grid-row-end") { gRowEnd = std::string(value); hasRowEnd = hasGrid = true; }
+            else if (name == "grid-template-rows") { gTplRows = std::string(value); hasTplRows = hasGrid = true; }
+            else if (name == "grid-template-columns") { gTplCols = std::string(value); hasTplCols = hasGrid = true; }
+            else if (name == "grid-area") { gArea = std::string(value); hasArea = hasGrid = true; }
+            else if (name == "grid-template-areas") { gTplAreas = std::string(value); hasTplAreas = hasGrid = true; }
+        }
+
+        if (hasGrid && masonPtr && nodePtr)
+        {
+            mason_style_update_non_buffer_data(
+                masonPtr,
+                nodePtr,
+                hasAutoRows ? gAutoRows.c_str() : nullptr,
+                hasAutoCols ? gAutoCols.c_str() : nullptr,
+                hasCol ? gCol.c_str() : nullptr,
+                hasColStart ? gColStart.c_str() : nullptr,
+                hasColEnd ? gColEnd.c_str() : nullptr,
+                hasRow ? gRow.c_str() : nullptr,
+                hasRowStart ? gRowStart.c_str() : nullptr,
+                hasRowEnd ? gRowEnd.c_str() : nullptr,
+                hasTplRows ? gTplRows.c_str() : nullptr,
+                hasTplCols ? gTplCols.c_str() : nullptr,
+                hasArea ? gArea.c_str() : nullptr,
+                hasTplAreas ? gTplAreas.c_str() : nullptr);
+            state[0] |= (1ull << mason_state_keys::kDisplay);
         }
     }
 }
@@ -961,7 +1012,7 @@ namespace mason_batch
                             {
                                 const std::string_view restView(rest);
                                 hasRest = !restView.empty();
-                                if (hasRest) ApplyRestCss(entry.contentUI, restView, current, em, rem);
+                                if (hasRest) ApplyRestCss(entry.contentUI, impl->MasonPtr(), impl->NodePtr(), data, state, restView, current, em, rem);
                                 mason_util_destroy_string(rest);
                             }
                             if ((state[0] | state[1]) != 0)

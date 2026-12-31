@@ -3,7 +3,7 @@
 //! platform's own setters (backgrounds, masks, shadows, filters, transforms, fonts, grid).
 
 use super::background::{parse_with, BLEND_MODES};
-use super::box_values::{encode, encode_calc, lp_codes_calc, value, value_calc, BoxBasis, CalcValue, EncodedCalc, Value, LPA_AUTO};
+use super::box_values::{self, encode, encode_calc, lp_codes_calc, value, value_calc, BoxBasis, CalcValue, EncodedCalc, Value, LPA_AUTO};
 use crate::style::utils::{CALC_TYPE, DISPLAY_MODE_CONTENTS, STACKING_ISOLATE, STACKING_Z_INDEX};
 use super::color::{parse_color, CssColor};
 use super::length::{len_from_dimension, Len, LenUnit};
@@ -529,6 +529,10 @@ fn apply_one(
             put_i8(buf, K::TABLE_PART, part);
             done(StateKeys::DISPLAY | StateKeys::DISPLAY_MODE)
         }
+        "visibility" => {
+            put_u8(buf, K::VISIBILITY, or_ignore!(keyword(v, &[("visible", 0u8), ("hidden", 1), ("collapse", 2)])));
+            done(StateKeys::VISIBILITY)
+        }
         "position" => {
             put_i8(buf, K::POSITION, or_ignore!(keyword(v, &POSITION)));
             done(StateKeys::POSITION)
@@ -754,6 +758,53 @@ fn apply_one(
                 CssColor::CurrentColor => put_i8(buf, K::FONT_COLOR_STATE, 0),
             }
             done(StateKeys::FONT_COLOR)
+        }
+        "background-color" => {
+            let argb = match or_ignore!(parse_with(v, parse_color)) {
+                CssColor::Argb(argb) => argb,
+                CssColor::CurrentColor => current_argb,
+            };
+            put_u32(buf, K::BACKGROUND_COLOR, argb);
+            put_u8(buf, K::BACKGROUND_COLOR_STATE, 1);
+            put_i8(buf, K::BACKGROUND_COLOR_TYPE, 0);
+            done(StateKeys::BACKGROUND_COLOR)
+        }
+        "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width" => {
+            let w = or_ignore!(parse_with(v, |i| box_values::width_of(i, basis)));
+            let (ty_key, val_key) = match name {
+                "border-top-width" => (K::BORDER_TOP_TYPE, K::BORDER_TOP_VALUE),
+                "border-right-width" => (K::BORDER_RIGHT_TYPE, K::BORDER_RIGHT_VALUE),
+                "border-bottom-width" => (K::BORDER_BOTTOM_TYPE, K::BORDER_BOTTOM_VALUE),
+                _ => (K::BORDER_LEFT_TYPE, K::BORDER_LEFT_VALUE),
+            };
+            put_i8(buf, ty_key, 0);
+            put_f32(buf, val_key, w);
+            done(StateKeys::BORDER)
+        }
+        "border-top-style" | "border-right-style" | "border-bottom-style" | "border-left-style" => {
+            let st = or_ignore!(parse_with(v, box_values::style_of));
+            let key = match name {
+                "border-top-style" => K::BORDER_TOP_STYLE,
+                "border-right-style" => K::BORDER_RIGHT_STYLE,
+                "border-bottom-style" => K::BORDER_BOTTOM_STYLE,
+                _ => K::BORDER_LEFT_STYLE,
+            };
+            put_u8(buf, key, st);
+            done(StateKeys::BORDER_STYLE)
+        }
+        "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color" => {
+            let argb = match or_ignore!(parse_with(v, parse_color)) {
+                CssColor::Argb(argb) => argb,
+                CssColor::CurrentColor => current_argb,
+            };
+            let key = match name {
+                "border-top-color" => K::BORDER_TOP_COLOR,
+                "border-right-color" => K::BORDER_RIGHT_COLOR,
+                "border-bottom-color" => K::BORDER_BOTTOM_COLOR,
+                _ => K::BORDER_LEFT_COLOR,
+            };
+            put_u32(buf, key, argb);
+            done(StateKeys::BORDER_COLOR)
         }
         "font-size" => {
             let (size, percent) = or_ignore!(font_size(v, basis));
@@ -1345,6 +1396,29 @@ mod tests {
         assert_eq!((f32_at(&buf, K::LINE_HEIGHT), buf[K::LINE_HEIGHT_TYPE as usize]), (20.0, 1), "line heights are CSS px");
         assert_eq!(f32_at(&buf, K::LETTER_SPACING), 2.0, "letter spacing is device px");
         assert_eq!(f32_at(&buf, K::HEIGHT_VALUE), 160.0);
+    }
+
+    #[test]
+    fn background_color_visibility_and_per_side_border_longhands() {
+        let mut buf = vec![0u8; STYLE_BUFFER_SIZE];
+        let a = apply_block(
+            "background-color: #13141a; visibility: collapse; border-top-width: 1px; border-top-style: solid; border-top-color: #7c74ff;",
+            &BASIS,
+            0xff00_0000,
+            &mut buf,
+        );
+        assert!(a.rest.is_empty(), "expected all declarations handled in-buffer, got rest={:?}", a.rest);
+        assert_eq!(u32::from_le_bytes(buf[K::BACKGROUND_COLOR as usize..][..4].try_into().unwrap()), 0xff13_141a);
+        assert_eq!(buf[K::BACKGROUND_COLOR_STATE as usize], 1);
+        assert_eq!(buf[K::VISIBILITY as usize], 2);
+        assert_eq!(f32_at(&buf, K::BORDER_TOP_VALUE), 2.0);
+        assert_eq!(buf[K::BORDER_TOP_STYLE as usize], 4);
+        assert_eq!(u32::from_le_bytes(buf[K::BORDER_TOP_COLOR as usize..][..4].try_into().unwrap()), 0xff7c_74ff);
+        assert!(a.state & StateKeys::BACKGROUND_COLOR.bits() != 0);
+        assert!(a.state & StateKeys::VISIBILITY.bits() != 0);
+        assert!(a.state & StateKeys::BORDER.bits() != 0);
+        assert!(a.state & StateKeys::BORDER_STYLE.bits() != 0);
+        assert!(a.state & StateKeys::BORDER_COLOR.bits() != 0);
     }
 
     #[test]
