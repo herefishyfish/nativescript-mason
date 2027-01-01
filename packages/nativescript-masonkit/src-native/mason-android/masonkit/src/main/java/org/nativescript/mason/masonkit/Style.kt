@@ -1630,8 +1630,7 @@ class Style internal constructor(@Transient internal var node: Node) {
 
   fun setBackgroundColor(value: String) {
     parseColor(value)?.let {
-      if (mBackground == null) mBackground = Background(this)
-      mBackground!!.color = it
+      backgroundColor = it
     }
   }
 
@@ -1969,6 +1968,10 @@ class Style internal constructor(@Transient internal var node: Node) {
       prepareMut()
       values.putInt(StyleKeys.BACKGROUND_COLOR, value)
       values.put(StyleKeys.BACKGROUND_COLOR_STATE, StyleState.SET)
+      values.put(StyleKeys.BACKGROUND_COLOR_TYPE, 1)
+      if (mBackground == null) {
+        mBackground = Background(this)
+      }
       setOrAppendState(StateKeys.BACKGROUND_COLOR)
     }
 
