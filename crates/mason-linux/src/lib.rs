@@ -6,6 +6,8 @@ mod aria_tests;
 mod backdrop;
 mod background;
 mod batch;
+mod batch_css;
+mod batch_events;
 mod content;
 #[cfg(test)]
 mod content_tests;

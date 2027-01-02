@@ -1723,3 +1723,52 @@ pub unsafe extern "C" fn mason_linux_batch_get_rect(
     std::ptr::copy_nonoverlapping(rect.as_ptr(), out_xywh4, 4);
     true
 }
+
+#[no_mangle]
+pub unsafe extern "C" fn mason_linux_batch_set_event_callback(
+    ctx: *mut crate::batch::BatchContext,
+    cb: Option<crate::batch_events::BatchEventFn>,
+) {
+    if !ctx.is_null() {
+        (*ctx).set_event_callback(cb);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mason_linux_batch_set_pointer_capture(
+    ctx: *mut crate::batch::BatchContext,
+    node_id: u32,
+    pointer_id: i32,
+) -> bool {
+    if ctx.is_null() {
+        return false;
+    }
+    (*ctx).set_pointer_capture(node_id, pointer_id)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mason_linux_batch_release_pointer_capture(
+    ctx: *mut crate::batch::BatchContext,
+    node_id: u32,
+    pointer_id: i32,
+) {
+    if !ctx.is_null() {
+        (*ctx).release_pointer_capture(node_id, pointer_id);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mason_linux_batch_get_scroll_offset(
+    ctx: *mut crate::batch::BatchContext,
+    node_id: u32,
+    out_xy2: *mut f32,
+) -> bool {
+    if ctx.is_null() || out_xy2.is_null() {
+        return false;
+    }
+    let Some(offset) = (*ctx).get_scroll_offset(node_id) else {
+        return false;
+    };
+    std::ptr::copy_nonoverlapping(offset.as_ptr(), out_xy2, 2);
+    true
+}

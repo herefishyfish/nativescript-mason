@@ -168,4 +168,22 @@ void mason_gtk_css_set_transform(void *element,
                                  float rem);
 void mason_gtk_css_set_transform_origin(void *element, double x, double y);
 
+/* MASON_BATCH_PROTOCOL v1 */
+typedef void (*mason_linux_batch_event_fn)(uint32_t node_id, const char *event_type, const char *payload_json);
+
+uint32_t mason_linux_batch_version(void);
+void *mason_linux_batch_new(void);
+void mason_linux_batch_destroy(void *ctx);
+int32_t mason_linux_batch_exec(void *ctx, const uint8_t *cmd_ptr, size_t cmd_len, const uint8_t *str_ptr, size_t str_len);
+/* Returns a borrowed GtkWidget* owned by `ctx` (NULL if missing/non-widget). Valid only until
+ * OP_DESTROY_NODE removes `node_id` or mason_linux_batch_destroy(ctx) is called; callers that
+ * retain the widget beyond that lifetime must call g_object_ref(). */
+void *mason_linux_batch_widget(void *ctx, uint32_t node_id);
+bool mason_linux_batch_register_foreign(void *ctx, uint32_t node_id, void *widget);
+bool mason_linux_batch_get_rect(void *ctx, uint32_t node_id, float *out_xywh4);
+void mason_linux_batch_set_event_callback(void *ctx, mason_linux_batch_event_fn callback);
+bool mason_linux_batch_set_pointer_capture(void *ctx, uint32_t node_id, int32_t pointer_id);
+void mason_linux_batch_release_pointer_capture(void *ctx, uint32_t node_id, int32_t pointer_id);
+bool mason_linux_batch_get_scroll_offset(void *ctx, uint32_t node_id, float *out_xy2);
+
 #endif

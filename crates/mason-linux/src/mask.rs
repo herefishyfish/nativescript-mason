@@ -213,6 +213,77 @@ pub fn parse_border_image(css: &str, viewport: (f32, f32)) -> Option<NineSlice> 
     mason_core::css::nine_slice::nine_slice_shorthand(css, false).map(|n| nine_slice_of(n, viewport))
 }
 
+/// Applies CSS `clip-path` directly to `el.css().mask`, preserving any existing mask layers/border.
+pub(crate) fn apply_clip_path(el: &Element, css: &str) {
+    let viewport = el
+        .root()
+        .map_or((0.0, 0.0), |r| (r.width() as f32, r.height() as f32));
+    let trimmed = css.trim();
+    let clip = if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("initial")
+        || trimmed.eq_ignore_ascii_case("unset")
+    {
+        None
+    } else {
+        shape_of(trimmed, viewport)
+    };
+    {
+        let mut state = el.css();
+        match clip {
+            Some(shape) => {
+                state.mask.get_or_insert_with(MaskSpec::default).clip = Some(shape);
+            }
+            None => {
+                if let Some(m) = state.mask.as_mut() {
+                    m.clip = None;
+                    if m.is_empty() {
+                        state.mask = None;
+                    }
+                }
+            }
+        }
+    }
+    el.queue_draw();
+}
+
+/// Applies CSS `mask` / `mask-*` longhands directly to `el.css().mask`, preserving `clip` & `border`.
+pub(crate) fn apply_mask_longhands(el: &Element, longhands: &mason_core::css::mask::MaskLonghands<'_>) {
+    let viewport = el
+        .root()
+        .map_or((0.0, 0.0), |r| (r.width() as f32, r.height() as f32));
+    let layers: Vec<MaskLayer> = mason_core::css::mask::mask_layers(longhands)
+        .iter()
+        .map(|m| MaskLayer {
+            layer: crate::background::layer_of(
+                &m.image,
+                &m.position,
+                &m.size,
+                &m.repeat,
+                m.origin,
+                m.clip,
+                viewport,
+            ),
+            mode: m.mode,
+            composite: m.composite,
+        })
+        .collect();
+    {
+        let mut state = el.css();
+        if layers.is_empty() {
+            if let Some(m) = state.mask.as_mut() {
+                m.layers.clear();
+                if m.is_empty() {
+                    state.mask = None;
+                }
+            }
+        } else {
+            state.mask.get_or_insert_with(MaskSpec::default).layers = layers;
+        }
+    }
+    el.queue_draw();
+}
+
 pub enum PathOp {
     Move(f32, f32),
     Line(f32, f32),

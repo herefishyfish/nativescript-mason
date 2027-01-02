@@ -16,12 +16,13 @@ use std::time::{Duration, Instant};
 
 pub struct InputState {
     pub kind: Cell<i32>,
-    pub area: bool,
+    pub area: Cell<bool>,
     pub control: RefCell<Option<gtk::Widget>>,
     /// The editable inside: GtkEntry or GtkTextView.
     value: RefCell<String>,
     placeholder: RefCell<String>,
     placeholder_color: Cell<Option<u32>>,
+    caret_color: Cell<Option<u32>>,
     pub checked: Cell<bool>,
     pub appearance_none: Cell<bool>,
     pub multiple: Cell<bool>,
@@ -107,7 +108,7 @@ impl InputState {
         };
         let family = crate::fonts::resolve(&family, style.weight, style.italic).replace('"', "");
         let kind = self.kind.get();
-        let bare = self.area
+        let bare = self.area.get()
             || !matches!(kind, CHECKBOX | RADIO | RANGE | COLOR)
             || self.appearance_none.get();
         let mut css = format!(
@@ -143,6 +144,20 @@ impl InputState {
                 (pc >> 8) & 0xff,
                 pc & 0xff,
                 (pc >> 24) as f32 / 255.0,
+                cls = self.class
+            );
+        }
+        let caret_argb = self.caret_color.get().or_else(|| {
+            let st = el.style();
+            (st.u8(StyleKeys::CARET_COLOR_STATE) != 0).then(|| st.u32(StyleKeys::CARET_COLOR))
+        });
+        if let Some(cc) = caret_argb {
+            css += &format!(
+                ".{cls}, .{cls} text, .{cls} textview, .{cls} textview text {{ caret-color: rgba({},{},{},{:.3}); }}\n",
+                (cc >> 16) & 0xff,
+                (cc >> 8) & 0xff,
+                cc & 0xff,
+                (cc >> 24) as f32 / 255.0,
                 cls = self.class
             );
         }
@@ -292,11 +307,12 @@ pub fn init(el: &Element, area: bool) {
     });
     let state = InputState {
         kind: Cell::new(TEXT),
-        area,
+        area: Cell::new(area),
         control: RefCell::new(None),
         value: RefCell::new(String::new()),
         placeholder: RefCell::new(String::new()),
         placeholder_color: Cell::new(None),
+        caret_color: Cell::new(None),
         checked: Cell::new(false),
         appearance_none: Cell::new(false),
         multiple: Cell::new(false),
@@ -353,7 +369,7 @@ pub fn init(el: &Element, area: bool) {
 
 fn rebuild_control(el: &Element) {
     let (kind, area) = match el.input_state().as_ref() {
-        Some(s) => (s.kind.get(), s.area),
+        Some(s) => (s.kind.get(), s.area.get()),
         None => return,
     };
     if let Some(old) = el
@@ -857,7 +873,7 @@ pub fn commit(el: &Element) {
     let value = {
         let guard = el.input_state();
         let Some(s) = guard.as_ref() else { return };
-        if !s.area && !is_text(s.kind.get()) {
+        if !s.area.get() && !is_text(s.kind.get()) {
             return;
         }
         let value = s.value();
@@ -1208,6 +1224,23 @@ pub fn set_placeholder_color(el: &Element, argb: Option<u32>) {
     }
 }
 
+pub fn set_caret_color(el: &Element, argb: Option<u32>) {
+    if let Some(s) = el.input_state().as_ref() {
+        s.caret_color.set(argb);
+        s.style_changed(el);
+    }
+}
+
+pub fn set_multiline(el: &Element, multiline: bool) {
+    let changed = el
+        .input_state()
+        .as_ref()
+        .is_some_and(|s| s.area.replace(multiline) != multiline);
+    if changed {
+        rebuild_control(el);
+    }
+}
+
 pub fn set_font_family(el: &Element, family: &str) {
     if let Some(s) = el.input_state().as_ref() {
         s.font_family.replace(family.to_string());
@@ -1235,7 +1268,7 @@ pub fn allocate(el: &Element, _width: f32, _height: f32) {
         .and_then(|s| s.control.borrow().clone());
     let Some(control) = control else { return };
     let content = el.content_box();
-    let mut fills = el.input_state().as_ref().is_some_and(|s| s.area);
+    let mut fills = el.input_state().as_ref().is_some_and(|s| s.area.get());
     if let Some(scale) = control.downcast_ref::<gtk::Scale>() {
         fills = crate::text::vertical(el).is_some();
         scale.set_orientation(if fills { gtk::Orientation::Vertical } else { gtk::Orientation::Horizontal });
@@ -1282,7 +1315,7 @@ extern "C" fn measure(data: *const std::ffi::c_void, kw: f32, kh: f32, aw: f32, 
         return engine::pack(0.0, 0.0);
     };
     if aw == crate::text::BASELINE_QUERY {
-        let baseline = if s.area { None } else { text_baseline(s.kind.get(), &control, kh) };
+        let baseline = if s.area.get() { None } else { text_baseline(s.kind.get(), &control, kh) };
         return engine::pack(baseline.unwrap_or(f32::NAN), crate::text::BASELINE_QUERY);
     }
     let style = resolve_style(&el);
@@ -1291,7 +1324,7 @@ extern "C" fn measure(data: *const std::ffi::c_void, kw: f32, kh: f32, aw: f32, 
     let line = control.create_pango_layout(Some("0"));
     line.set_font_description(Some(&crate::text::font_desc(&style)));
     let line_h = line.pixel_size().1 as f32;
-    let (w, h) = if s.area {
+    let (w, h) = if s.area.get() {
         (s.cols.get() as f32 * char_w, s.rows.get() as f32 * line_h)
     } else {
         match s.kind.get() {
@@ -1325,7 +1358,7 @@ fn field(el: &Element) -> Option<(gtk::Widget, String)> {
     let guard = el.input_state();
     let s = guard.as_ref()?;
     let control = s.control.borrow().clone()?;
-    (s.area || is_text(s.kind.get())).then(|| (control, s.value.borrow().clone()))
+    (s.area.get() || is_text(s.kind.get())).then(|| (control, s.value.borrow().clone()))
 }
 
 /// GTK counts characters, the DOM UTF-16 units.

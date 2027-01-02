@@ -4,6 +4,7 @@
 //! zero partial mutations, then applies all 15 opcodes directly against GTK4 [`Element`] /
 //! [`gtk::ScrolledWindow`] / [`TextNode`] / foreign widgets without per-property FFI crossings.
 
+use crate::batch_events::{self, BatchEventFn};
 use crate::content;
 use crate::element::{foreign_leaf, Element, Kind, LAYOUT_KEYS};
 use crate::engine::{self, mason};
@@ -17,23 +18,15 @@ use mason_core::batch::{
     EVENT_MASK_KEY, EVENT_MASK_LAYOUT, EVENT_MASK_POINTER, EVENT_MASK_SCROLL,
     EVENT_MASK_TAP_CLICK, INPUT_PROP_CHECKED, INPUT_PROP_DISABLED, INPUT_PROP_FOCUS,
     INPUT_PROP_MAX_LENGTH, INPUT_PROP_MULTILINE, INPUT_PROP_PLACEHOLDER, INPUT_PROP_READONLY,
-    INPUT_PROP_SECURE, INPUT_PROP_VALUE, NODE_FLAG_ANONYMOUS, SCROLL_FLAG_SHOW_INDICATOR,
-    SCROLL_FLAG_X, SCROLL_FLAG_Y,
+    INPUT_PROP_ROWS, INPUT_PROP_SECURE, INPUT_PROP_VALUE, NODE_FLAG_ANONYMOUS,
+    SCROLL_FLAG_SHOW_INDICATOR, SCROLL_FLAG_X, SCROLL_FLAG_Y,
 };
-use mason_core::css::background::BgProperty;
-use mason_core::css::buffer_keys::color_flag;
-use mason_core::style::{StateKeys, StyleKeys};
+use mason_core::style::StyleKeys;
 use mason_core::{AvailableSpace, Id};
 use std::collections::HashMap;
 
 const REF_COUNT_START: usize = StyleKeys::REF_COUNT as usize;
 const REF_COUNT_END: usize = REF_COUNT_START + 4;
-
-#[inline]
-fn read_u32_le(buf: &[u8], offset: usize) -> u32 {
-    buf.get(offset..offset + 4)
-        .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-}
 
 #[inline]
 fn overlaps_ref_count(offset: u16, len: usize) -> bool {
@@ -117,7 +110,9 @@ impl BatchEntry {
     fn set_text(&self, text: &str) {
         match self {
             Self::TextNode(tn) => tn.set_data(text),
-            Self::Element(el) if el.kind().is_text() => crate::text::set_content(el, text),
+            Self::Element(el) if matches!(el.kind(), Kind::Text | Kind::Button) || el.kind().is_text() => {
+                crate::text::set_content(el, text);
+            }
             Self::Element(el)
                 if matches!(el.kind(), Kind::Input | Kind::TextArea)
                     || el.input_state().is_some() =>
@@ -131,6 +126,7 @@ impl BatchEntry {
     fn apply_scroll_options(
         &self,
         apply_scroll_to: bool,
+        animated: bool,
         scroll_flags: u32,
         scroll_x: f32,
         scroll_y: f32,
@@ -157,13 +153,13 @@ impl BatchEntry {
                 if apply_scroll_to {
                     content.flush_layout();
                     let left = crate::scroll::web_left(content, scroll_x as f64, true);
-                    crate::scroll::web_scroll_to(content, left, scroll_y as f64, false, false);
+                    crate::scroll::web_scroll_to(content, left, scroll_y as f64, animated, false);
                 }
             }
             Self::Element(el) if apply_scroll_to => {
                 el.flush_layout();
                 let left = crate::scroll::web_left(el, scroll_x as f64, true);
-                crate::scroll::web_scroll_to(el, left, scroll_y as f64, false, false);
+                crate::scroll::web_scroll_to(el, left, scroll_y as f64, animated, false);
             }
             _ => {}
         }
@@ -171,20 +167,44 @@ impl BatchEntry {
 }
 
 /// Stateful node table for executing `MASON_BATCH_PROTOCOL v1` batches on the GTK main thread.
-#[derive(Default)]
 pub struct BatchContext {
+    ctx_id: u64,
     nodes: HashMap<u32, BatchEntry>,
     /// Installed listener `(event_name, listener_id)` per node for `OP_SET_EVENT_MASK`.
     event_listeners: HashMap<u32, (u32, Vec<(&'static str, i32)>)>,
 }
 
+impl Default for BatchContext {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for BatchContext {
+    fn drop(&mut self) {
+        for (node_id, (_, listeners)) in self.event_listeners.drain() {
+            if let Some(el) = self.nodes.get(&node_id).and_then(BatchEntry::element) {
+                for (name, id) in listeners {
+                    batch_events::unregister_listener(id);
+                    events::remove_listener(el, name, id);
+                }
+            } else {
+                for (_, id) in listeners {
+                    batch_events::unregister_listener(id);
+                }
+            }
+        }
+        batch_events::unregister_context(self.ctx_id);
+    }
+}
+
 const EVENT_MASK_GROUPS: [(u32, &[&str]); 8] = [
-    (EVENT_MASK_TAP_CLICK, &["click", "tap"]),
+    (EVENT_MASK_TAP_CLICK, &["click"]),
     (EVENT_MASK_POINTER, &["pointerdown", "pointermove", "pointerup", "pointercancel"]),
-    (EVENT_MASK_HOVER, &["mouseenter", "mouseleave"]),
+    (EVENT_MASK_HOVER, &["pointerenter", "pointerleave"]),
     (EVENT_MASK_INPUT_CHANGE, &["input", "change"]),
     (EVENT_MASK_FOCUS_BLUR, &["focus", "blur"]),
-    (EVENT_MASK_SCROLL, &["scroll"]),
+    (EVENT_MASK_SCROLL, &["scroll", "wheel"]),
     (EVENT_MASK_LAYOUT, &["mason:layout"]),
     (EVENT_MASK_KEY, &["keydown", "keyup"]),
 ];
@@ -193,19 +213,59 @@ fn aria_prop_name(prop_id: u16) -> Option<&'static str> {
     MasonBatchAriaProp::from_u16(prop_id).map(MasonBatchAriaProp::as_attr_name)
 }
 
-fn parse_opacity(value: &str) -> Option<f64> {
-    let trimmed = value.trim();
-    let v = if let Some(pct) = trimmed.strip_suffix('%') {
-        pct.trim().parse::<f64>().ok()? / 100.0
-    } else {
-        trimmed.parse::<f64>().ok()?
-    };
-    v.is_finite().then(|| v.clamp(0.0, 1.0))
-}
-
 impl BatchContext {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            ctx_id: batch_events::next_ctx_id(),
+            nodes: HashMap::new(),
+            event_listeners: HashMap::new(),
+        }
+    }
+
+    pub fn set_event_callback(&self, cb: Option<BatchEventFn>) {
+        batch_events::set_callback(self.ctx_id, cb);
+    }
+
+    pub fn set_pointer_capture(&self, node_id: u32, pointer_id: i32) -> bool {
+        let Some(el) = self.nodes.get(&node_id).and_then(BatchEntry::element) else {
+            return false;
+        };
+        crate::pointer::set_capture(el, pointer_id)
+    }
+
+    pub fn release_pointer_capture(&self, node_id: u32, pointer_id: i32) {
+        if let Some(el) = self.nodes.get(&node_id).and_then(BatchEntry::element) {
+            crate::pointer::release_capture(el, pointer_id);
+        }
+    }
+
+    pub fn get_scroll_offset(&self, node_id: u32) -> Option<[f32; 2]> {
+        let entry = self.nodes.get(&node_id)?;
+        match entry {
+            BatchEntry::Scroll { window, content } => {
+                content.flush_layout();
+                let (x, y) = if crate::scroll::window_of(content).is_some() {
+                    batch_events::element_scroll_offset(content)
+                } else {
+                    let hx = if crate::scroll::active(content) {
+                        crate::scroll::offset(content).0 as f64
+                    } else {
+                        window.hadjustment().value()
+                    };
+                    (
+                        crate::scroll::web_left(content, hx, false),
+                        window.vadjustment().value(),
+                    )
+                };
+                Some([x as f32, y as f32])
+            }
+            BatchEntry::Element(el) => {
+                el.flush_layout();
+                let (x, y) = batch_events::element_scroll_offset(el);
+                Some([x as f32, y as f32])
+            }
+            _ => None,
+        }
     }
 
     pub fn widget(&self, node_id: u32) -> Option<gtk::Widget> {
@@ -353,12 +413,19 @@ impl BatchContext {
             BatchCmd::SetScrollOptions {
                 node_id,
                 apply_scroll_to,
+                animated,
                 scroll_flags,
                 scroll_x,
                 scroll_y,
             } => {
                 if let Some(entry) = self.nodes.get(&node_id) {
-                    entry.apply_scroll_options(apply_scroll_to, scroll_flags, scroll_x, scroll_y);
+                    entry.apply_scroll_options(
+                        apply_scroll_to,
+                        animated,
+                        scroll_flags,
+                        scroll_x,
+                        scroll_y,
+                    );
                 }
             }
 
@@ -467,7 +534,12 @@ impl BatchContext {
         if let Some((_, listeners)) = self.event_listeners.remove(&node_id) {
             if let Some(el) = self.nodes.get(&node_id).and_then(BatchEntry::element) {
                 for (name, id) in listeners {
+                    batch_events::unregister_listener(id);
                     events::remove_listener(el, name, id);
+                }
+            } else {
+                for (_, id) in listeners {
+                    batch_events::unregister_listener(id);
                 }
             }
         }
@@ -479,115 +551,8 @@ impl BatchContext {
     }
 
     fn op_apply_css_decls(&self, node_id: u32, decls: &str) {
-        use mason_core::css::box_values::BoxBasis;
-        use mason_core::css::declarations::apply_block;
-        use mason_core::css::filter::LengthBasis;
-
-        let Some(el) = self.nodes.get(&node_id).and_then(BatchEntry::element) else {
-            return;
-        };
-        let viewport = if decls.contains('v') {
-            el.root()
-                .map_or((0.0, 0.0), |r| (r.width() as f32, r.height() as f32))
-        } else {
-            (0.0, 0.0)
-        };
-        let em = if decls.contains("em") {
-            crate::text::resolve_style(el).size
-        } else {
-            16.0
-        };
-        let rem = 16.0;
-        let buf = engine::style_mut(&el.node());
-        let current = read_u32_le(buf, StyleKeys::FONT_COLOR as usize);
-        let current = if current == 0 { 0xff00_0000 } else { current };
-        let basis = BoxBasis {
-            lengths: LengthBasis { em, rem, viewport },
-            scale: 1.0,
-        };
-        let applied = apply_block(decls, &basis, current, buf);
-        if applied.state != 0 {
-            el.style_synced(applied.state);
-        }
-        let resolved_color = {
-            let c = read_u32_le(engine::style(&el.node()), StyleKeys::FONT_COLOR as usize);
-            if c == 0 { current } else { c }
-        };
-        for (prop, value) in &applied.rest {
-            self.apply_rest_css_prop(el, prop, value, resolved_color, em, rem);
-        }
-    }
-
-    fn apply_rest_css_prop(
-        &self,
-        el: &Element,
-        prop: &str,
-        value: &str,
-        current_color: u32,
-        em: f32,
-        rem: f32,
-    ) {
-        if prop.eq_ignore_ascii_case("font-family") {
-            if el.input_state().is_some() {
-                crate::input::set_font_family(el, value);
-            } else {
-                if el.kind().is_text() {
-                    crate::text::set_font_family(el, value);
-                }
-                content::set_font_family(el, value);
-            }
-        } else if prop.eq_ignore_ascii_case("cursor") {
-            crate::hover::set_cursor(el, value);
-        } else if prop.eq_ignore_ascii_case("opacity") {
-            if let Some(op) = parse_opacity(value) {
-                el.set_opacity(op);
-                el.queue_draw();
-            }
-        } else if prop.eq_ignore_ascii_case("pointer-events") {
-            let pe = if value.trim().eq_ignore_ascii_case("none") { 1 } else { 0 };
-            el.set_pointer_events(pe);
-        } else if prop.eq_ignore_ascii_case("background-color") {
-            if let Some(c) = mason_core::css::color::parse_color_str(value) {
-                let argb = match c {
-                    mason_core::css::color::CssColor::Argb(v) => v,
-                    mason_core::css::color::CssColor::CurrentColor => current_color,
-                };
-                let buf = engine::style_mut(&el.node());
-                let at = StyleKeys::BACKGROUND_COLOR as usize;
-                if at + 4 <= buf.len() {
-                    buf[at..at + 4].copy_from_slice(&argb.to_le_bytes());
-                    el.style_synced(StateKeys::BACKGROUND_COLOR.bits());
-                }
-            }
-        } else if let Some(bg_prop) = background_prop_from_name(prop) {
-            if let Some((flags, color)) = crate::ffi::apply_background_prop(el, bg_prop, value) {
-                if bg_prop == BgProperty::Shorthand {
-                    let argb = if flags & color_flag::SET as u32 == 0 {
-                        0
-                    } else if flags & color_flag::CURRENT_COLOR as u32 != 0 {
-                        current_color
-                    } else {
-                        color
-                    };
-                    let buf = engine::style_mut(&el.node());
-                    let at = StyleKeys::BACKGROUND_COLOR as usize;
-                    if at + 4 <= buf.len() {
-                        buf[at..at + 4].copy_from_slice(&argb.to_le_bytes());
-                        el.style_synced(StateKeys::BACKGROUND_COLOR.bits());
-                    }
-                }
-            }
-        } else if prop.eq_ignore_ascii_case("box-shadow") {
-            crate::ffi::apply_box_shadow(el, value, current_color, em, rem);
-        } else if prop.eq_ignore_ascii_case("text-shadow") {
-            crate::ffi::apply_text_shadow(el, value, current_color, em, rem);
-        } else if prop.eq_ignore_ascii_case("filter") {
-            crate::ffi::apply_filter(el, value, false, current_color, em, rem);
-        } else if prop.eq_ignore_ascii_case("backdrop-filter") {
-            crate::ffi::apply_filter(el, value, true, current_color, em, rem);
-        } else if prop.eq_ignore_ascii_case("transform") {
-            let (w, h) = el.layout_size();
-            crate::ffi::apply_transform(el, value, w as f64, h as f64, em, rem);
+        if let Some(el) = self.nodes.get(&node_id).and_then(BatchEntry::element) {
+            crate::batch_css::apply_css_decls(el, decls);
         }
     }
 
@@ -608,7 +573,8 @@ impl BatchContext {
                 };
                 crate::input::set_kind(el, kind);
             }
-            INPUT_PROP_MULTILINE => {}
+            INPUT_PROP_MULTILINE => crate::input::set_multiline(el, int_val != 0),
+            INPUT_PROP_ROWS => crate::input::set_int(el, "rows", (int_val as i32).max(1)),
             INPUT_PROP_MAX_LENGTH => {
                 let max_len = if int_val == 0xFFFF { -1 } else { int_val as i32 };
                 crate::input::set_int(el, "max", max_len);
@@ -640,6 +606,7 @@ impl BatchContext {
         }
         if let Some((_, old)) = self.event_listeners.remove(&node_id) {
             for (name, id) in old {
+                batch_events::unregister_listener(id);
                 events::remove_listener(&el, name, id);
             }
         }
@@ -652,6 +619,7 @@ impl BatchContext {
                 for &name in names {
                     let id = events::add_listener(&el, name);
                     if id != 0 {
+                        batch_events::register_listener(id, self.ctx_id, node_id);
                         installed.push((name, id));
                     }
                 }
@@ -681,27 +649,5 @@ impl BatchContext {
                 }
             }
         }
-    }
-}
-
-fn background_prop_from_name(prop: &str) -> Option<BgProperty> {
-    if prop.eq_ignore_ascii_case("background") {
-        Some(BgProperty::Shorthand)
-    } else if prop.eq_ignore_ascii_case("background-image") {
-        Some(BgProperty::Image)
-    } else if prop.eq_ignore_ascii_case("background-size") {
-        Some(BgProperty::Size)
-    } else if prop.eq_ignore_ascii_case("background-position") {
-        Some(BgProperty::Position)
-    } else if prop.eq_ignore_ascii_case("background-repeat") {
-        Some(BgProperty::Repeat)
-    } else if prop.eq_ignore_ascii_case("background-origin") {
-        Some(BgProperty::Origin)
-    } else if prop.eq_ignore_ascii_case("background-clip") {
-        Some(BgProperty::Clip)
-    } else if prop.eq_ignore_ascii_case("background-attachment") {
-        Some(BgProperty::Attachment)
-    } else {
-        None
     }
 }

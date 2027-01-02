@@ -82,6 +82,8 @@ pub const SCROLL_FLAG_Y: u32 = 1 << 1;
 pub const SCROLL_FLAG_SHOW_INDICATOR: u32 = 1 << 2;
 /// `OP_SET_SCROLL_OPTIONS` `extra` bit 0: apply `scrollTo(scroll_x, scroll_y)`.
 pub const SCROLL_EXTRA_APPLY_SCROLL_TO: u16 = 1 << 0;
+/// `OP_SET_SCROLL_OPTIONS` `extra` bit 1: animate scrollTo transition smoothly.
+pub const SCROLL_EXTRA_ANIMATED: u16 = 1 << 1;
 
 /// `OP_SET_INPUT_PROP` `prop_id` values.
 pub const INPUT_PROP_VALUE: u16 = 1;
@@ -93,6 +95,7 @@ pub const INPUT_PROP_MULTILINE: u16 = 6;
 pub const INPUT_PROP_MAX_LENGTH: u16 = 7;
 pub const INPUT_PROP_CHECKED: u16 = 8;
 pub const INPUT_PROP_FOCUS: u16 = 9;
+pub const INPUT_PROP_ROWS: u16 = 10;
 
 /// `OP_SET_EVENT_MASK` bits.
 pub const EVENT_MASK_TAP_CLICK: u32 = 1 << 0;
@@ -286,6 +289,7 @@ pub enum BatchCmd<'a> {
     SetScrollOptions {
         node_id: u32,
         apply_scroll_to: bool,
+        animated: bool,
         scroll_flags: u32,
         scroll_x: f32,
         scroll_y: f32,
@@ -556,6 +560,7 @@ impl<'a> BatchIter<'a> {
                     BatchCmd::SetScrollOptions {
                         node_id,
                         apply_scroll_to: (extra & SCROLL_EXTRA_APPLY_SCROLL_TO) != 0,
+                        animated: (extra & SCROLL_EXTRA_ANIMATED) != 0,
                         scroll_flags: read_u32(self.cmds, base + 8),
                         scroll_x: read_f32(self.cmds, base + 12),
                         scroll_y: read_f32(self.cmds, base + 16),
@@ -724,7 +729,7 @@ mod tests {
         b.push_str_ref("https://example.com/a.png");
 
         // 0x0A OP_SET_SCROLL_OPTIONS
-        b.push_header(OP_SET_SCROLL_OPTIONS, 0, SCROLL_EXTRA_APPLY_SCROLL_TO, 4);
+        b.push_header(OP_SET_SCROLL_OPTIONS, 0, SCROLL_EXTRA_APPLY_SCROLL_TO | SCROLL_EXTRA_ANIMATED, 4);
         b.push_u32(SCROLL_FLAG_Y | SCROLL_FLAG_SHOW_INDICATOR);
         b.push_f32(12.5);
         b.push_f32(240.0);
@@ -767,7 +772,7 @@ mod tests {
         assert_eq!(decoded[6], BatchCmd::ApplyCssDecls { node_id: 1, decls: "display:flex;gap:8px" });
         assert_eq!(decoded[7], BatchCmd::SetText { node_id: 2, text: "hello 🚀" });
         assert_eq!(decoded[8], BatchCmd::SetImageSrc { node_id: 3, src: "https://example.com/a.png" });
-        assert_eq!(decoded[9], BatchCmd::SetScrollOptions { node_id: 4, apply_scroll_to: true, scroll_flags: SCROLL_FLAG_Y | SCROLL_FLAG_SHOW_INDICATOR, scroll_x: 12.5, scroll_y: 240.0 });
+        assert_eq!(decoded[9], BatchCmd::SetScrollOptions { node_id: 4, apply_scroll_to: true, animated: true, scroll_flags: SCROLL_FLAG_Y | SCROLL_FLAG_SHOW_INDICATOR, scroll_x: 12.5, scroll_y: 240.0 });
         assert_eq!(decoded[10], BatchCmd::SetInputProp { node_id: 5, prop_id: INPUT_PROP_PLACEHOLDER, int_val: 0, str_val: "Enter name" });
         assert_eq!(decoded[11], BatchCmd::SetEventMask { node_id: 1, event_mask: EVENT_MASK_TAP_CLICK | EVENT_MASK_SCROLL });
         assert_eq!(decoded[12], BatchCmd::LayoutRoot { node_id: 1, avail_width: 390.0, avail_height: -1.0, dpi_scale: 3.0 });
